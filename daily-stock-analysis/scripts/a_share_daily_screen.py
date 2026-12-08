@@ -1227,15 +1227,12 @@ def fetch_market() -> Tuple[List[Dict[str, Any]], Optional[int]]:
     for pn in sorted(page_rows):
         raw_all_rows.extend(page_rows[pn])
 
-    def _row_identity(row: Dict[str, Any]) -> Optional[Tuple[str, str]]:
-        return eastmoney_registry.validate_security_identity(row)
-
     seen_keys: set[Tuple[str, str]] = set()
     deduped_rows: List[Dict[str, Any]] = []
     duplicate_count = 0
     invalid_identity_rows = 0
     for row in raw_all_rows:
-        key = _row_identity(row)
+        key = eastmoney_registry.validate_security_identity(row)
         if key is None:
             invalid_identity_rows += 1
             continue

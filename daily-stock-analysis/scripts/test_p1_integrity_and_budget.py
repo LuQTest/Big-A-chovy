@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 import sys
 import tempfile
@@ -67,19 +66,7 @@ class TestPaginationIntegrityAndFlowBaseline(unittest.TestCase):
         scr.MARKET_WARNINGS.clear()
 
     def test_duplicate_row_masking_missing_stock_marks_incomplete_and_skips_flow_save(self):
-        """验收口径 1：总行数对得上(4==4)，但重复 1 只、漏掉 1 只 → 判不完整、关宽度共振、禁新正式资格、不写 5/15 分钟基准。"""
-        # 构造 2 页，每页 2 条，服务端声明 total=4，但第 2 页重复了 000001、漏掉了 000004
-        page1 = [_mk_row("000001", "甲"), _mk_row("000002", "乙")]
-        page2 = [_mk_row("000001", "甲"), _mk_row("000003", "丙")]
-
-        def fake_fetch_json(url, params, timeout=6, retries=0, *, deadline=None, budget_category="other"):
-            pn = int(params.get("pn", 1))
-            if pn == 1:
-                return {"rc": 0, "data": {"total": 4, "diff": page1}}
-            if pn == 2:
-                return {"rc": 0, "data": {"total": 4, "diff": page2}}
-            return {"rc": 0, "data": {"total": 4, "diff": []}}
-
+        """总行数对得上时，重复掩盖漏股也必须判为不完整并保留旧资金基准。"""
         with tempfile.TemporaryDirectory() as tmpdir:
             flow_file = Path(tmpdir) / "flow_snapshot.json"
             wl_file = Path(tmpdir) / "watchlist_breakout_state.json"

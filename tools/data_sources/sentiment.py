@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import math
 from pathlib import Path
@@ -11,7 +11,7 @@ import time
 from typing import Any
 
 from .cache import JsonCache, coalesced_fetch, result_cache_value, result_from_cache
-from .contracts import Result, ResultStatus, result_empty, result_error, result_ok
+from .contracts import Result, ResultStatus, result_error
 from .http import HTTPClient, HTTPClientError
 from .symbols import validate_ymd
 
@@ -177,11 +177,6 @@ def _pool_list_and_meta(payload: Mapping[str, Any]) -> tuple[list[Mapping[str, A
             rows = [item for item in value if isinstance(item, Mapping)]
             return rows, {"total_count": len(rows), "truncated": False, "empty_pool": len(rows) == 0}
     raise ValueError("情绪接口响应缺少涨跌停池字段")
-
-
-def _pool_list(payload: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    rows, _meta = _pool_list_and_meta(payload)
-    return rows
 
 
 def parse_sentiment_pool_payload_with_meta(

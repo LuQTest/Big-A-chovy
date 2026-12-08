@@ -338,7 +338,6 @@ class FastTrackRunner:
         self._prev_source_ts: Dict[str, float] = {}
         self.latest_snapshot: Optional[Dict[str, Any]] = None
         self.last_error: Optional[str] = None
-        self.last_run_at: Optional[str] = None
 
     def run_once(self, *, fetch_json_fn: Optional[Callable[..., Any]] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
         formal = self._get_formal_result()
@@ -359,7 +358,6 @@ class FastTrackRunner:
             self._prev_source_ts = next_ts
             self.latest_snapshot = snap
             self.last_error = err
-            self.last_run_at = snap["fetched_at"]
         return snap
 
     def snapshot(self, *, now: Optional[datetime] = None) -> Dict[str, Any]:
