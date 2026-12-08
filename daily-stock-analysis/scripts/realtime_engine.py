@@ -16,6 +16,7 @@ import random
 import sys
 import threading
 import time
+import zlib
 from datetime import datetime
 from pathlib import Path
 from dataclasses import asdict
@@ -31,10 +32,15 @@ import state_commit as state_commit_mod  # 回合状态提交门（超时轮不�
 
 TZ = screen.TZ
 REALTIME_CONFIG = screen.RULE_CONFIG["realtime"]
-EM_TRENDS_URL = "https://push2.eastmoney.com/webguest/api/qt/stock/trends2/get"
+import eastmoney_registry
+EM_TRENDS_URL = eastmoney_registry.endpoint_urls("trends2")[0]
 
 KLINE_CACHE_FILE = runtime_paths.state_file(".kline_cache.json")
 KLINE_CACHE_TTL = 1800  # 30 min — MAs are slow-moving, don't need tick-level freshness
+# 2026-12-08：同批写入的条目会在 30 分钟后同一轮集中过期（实测 13:57 一轮 296 次未命中、
+# 日 K 阶段 40 秒）。按 code 做确定性抖动，把有效 TTL 压到 [1800-600, 1800] 秒，
+# 让同批条目在约 10 分钟窗口内错开过期。只缩短不延长，30 分钟新鲜度上限不变。
+KLINE_CACHE_TTL_JITTER = 600  # 10 min — 同批过期的错开窗口
 
 # 每个条目单独记抓取时间：code -> {"fetched_at": ts, "data": result}
 # 2026-09-26 修正：原实现用"整份缓存的保存时间"做 TTL，而保存函数每轮筛选结束都会被调用，
@@ -48,7 +54,7 @@ _kline_fail_count = 0
 
 
 def _today() -> str:
-    return datetime.now().strftime("%Y-%m-%d")
+    return datetime.now(TZ).strftime("%Y-%m-%d")
 
 
 # ── Adaptive rate limiter ────────────────────────────
@@ -134,8 +140,20 @@ def _save_kline_cache(commit: "state_commit_mod.RoundCommit | None" = None) -> N
         pass
 
 
-def _is_entry_fresh(entry: Optional[Dict[str, Any]]) -> bool:
-    """单条缓存是否仍在 TTL 内。
+def _kline_ttl_for_code(code: Optional[str]) -> float:
+    """单只股票的有效 TTL = 1800 - crc32(code) % 601，落在 [1200, 1800] 秒。
+
+    用 zlib.crc32 而不是内置 hash()：后者对字符串按进程加盐（PYTHONHASHSEED），
+    重启后同一只股票的 TTL 会变。code 为空时退回完整 1800 秒（旧行为）。
+    """
+    if code is None or str(code) == "" or KLINE_CACHE_TTL_JITTER <= 0:
+        return float(KLINE_CACHE_TTL)
+    offset = zlib.crc32(str(code).encode("utf-8")) % (KLINE_CACHE_TTL_JITTER + 1)
+    return float(KLINE_CACHE_TTL - offset)
+
+
+def _is_entry_fresh(entry: Optional[Dict[str, Any]], code: Optional[str] = None) -> bool:
+    """单条缓存是否仍在该 code 的有效 TTL 内（含按 code 的确定性抖动）。
 
     只看抓取时间，不看缓存文件日期：条目是本进程写入的，天然属于当日；
     跨日文件在 `_load_kline_cache` 已被整体丢弃。2026-09-27 修正：
@@ -146,7 +164,7 @@ def _is_entry_fresh(entry: Optional[Dict[str, Any]]) -> bool:
     if not entry:
         return False
     fetched_at = float(entry.get("fetched_at") or 0)
-    return fetched_at > 0 and (time.time() - fetched_at) <= KLINE_CACHE_TTL
+    return fetched_at > 0 and (time.time() - fetched_at) <= _kline_ttl_for_code(code)
 
 
 def _is_cache_valid() -> bool:
@@ -155,7 +173,7 @@ def _is_cache_valid() -> bool:
 
 
 def _fresh_entry_count() -> int:
-    return sum(1 for entry in _kline_cache.values() if _is_entry_fresh(entry))
+    return sum(1 for code, entry in _kline_cache.items() if _is_entry_fresh(entry, code))
 
 
 # ── Monkey-patch fetch_kline with cache + adaptive limiting ──
@@ -170,7 +188,7 @@ def _cached_fetch_kline(code: str, *args, **kwargs):
 
     # 1. 命中当日且未过 TTL 的条目 — 立即返回，不占限速
     entry = _kline_cache.get(code)
-    if _is_entry_fresh(entry):
+    if _is_entry_fresh(entry, code):
         _kline_cache_hit_count += 1
         return entry["data"]
 
@@ -237,7 +255,7 @@ def prewarm_kline_cache(
     # 2026-09-26 修正：按"条目是否仍在 TTL 内"逐个判断。原先只判断"代码是否在缓存里"，
     # 于是当天已过期（>30 分钟）的条目不会被预热刷新，预热统计也失真。
     codes_to_fetch = [
-        r["f12"] for r in prefetch if not _is_entry_fresh(_kline_cache.get(str(r.get("f12", ""))))
+        r["f12"] for r in prefetch if not _is_entry_fresh(_kline_cache.get(str(r.get("f12", ""))), str(r.get("f12", "")))
     ]
 
     total_codes = len(codes_to_fetch)
@@ -611,7 +629,8 @@ def _fetch_minute_trends(code: str) -> List[Tuple[str, float, float, float, floa
         "ndays": 1,
         "iscr": 0,
     }
-    data = screen.fetch_json(EM_TRENDS_URL, params, timeout=6)
+    with screen._BudgetCategoryScope("trends2"):
+        data = screen.fetch_json(EM_TRENDS_URL, params, timeout=6)
     trends = ((data or {}).get("data") or {}).get("trends") or []
     bars = []
     for line in trends:
@@ -973,7 +992,7 @@ def build_minute_map(result: dict, prev_items: dict) -> Dict[str, Dict[str, Any]
                 "vwap_5m": cur.get("vwap"),
                 "vol_5m": cur.get("vol"),
                 "fetch_status": "cached_after_fail" if c in errors else "ok",
-                "last_success_at": datetime.fromtimestamp(ent["time"]).strftime("%Y-%m-%d %H:%M:%S"),
+                "last_success_at": datetime.fromtimestamp(ent["time"], TZ).strftime("%Y-%m-%d %H:%M:%S"),
                 "error": errors.get(c),
             }
     return minute_map

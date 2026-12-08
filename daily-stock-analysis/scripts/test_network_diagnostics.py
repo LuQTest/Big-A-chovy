@@ -213,7 +213,7 @@ class NetworkDiagnosticsTests(unittest.TestCase):
             if page == 3:
                 raise RuntimeError("page 3 unavailable")
             start = (page - 1) * 100
-            return {"data": {"total": 300, "diff": [{"f12": str(start + i)} for i in range(100)]}}
+            return {"data": {"total": 300, "diff": [{"f12": f"{start + i + 1:06d}", "f13": 1} for i in range(100)]}}
 
         fetch_json.side_effect = response_for
 
@@ -241,7 +241,7 @@ class NetworkDiagnosticsTests(unittest.TestCase):
             self.assertEqual(params["pz"], 100)
             page = params["pn"]
             start = (page - 1) * 100
-            return {"data": {"total": 200, "diff": [{"f12": str(start + i)} for i in range(100)]}}
+            return {"data": {"total": 200, "diff": [{"f12": f"{start + i + 1:06d}", "f13": 1} for i in range(100)]}}
 
         fetch_json.side_effect = response_for
 

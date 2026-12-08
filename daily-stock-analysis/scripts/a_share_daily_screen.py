@@ -32,6 +32,9 @@ except Exception:  # keep stdlib fallback for minimal Python envs
     requests = None
     REQUESTS_SESSION = None
     REQUESTS_DIRECT_SESSION = None
+_ORIG_REQUESTS_SESSION = REQUESTS_SESSION
+_ORIG_REQUESTS_DIRECT_SESSION = REQUESTS_DIRECT_SESSION
+_THREAD_HTTP_SESSIONS = threading.local()
 from collections import Counter, defaultdict
 from dataclasses import dataclass, asdict
 from datetime import datetime, timedelta
@@ -61,10 +64,13 @@ from tools.data_sources.http import project_http_client  # noqa: E402
 
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
+import eastmoney_registry  # noqa: E402  东财端点注册表 + 全局请求预算/429冷却
 import tencent_kline  # noqa: E402
 import runtime_paths  # noqa: E402  运行状态路径唯一来源（A_SHARE_STATE_DIR 可定向到临时目录）
 import state_commit  # noqa: E402  回合状态提交门（超时轮不得提交运行状态）
 import tls_context  # noqa: E402  TLS 校验上下文唯一来源（默认校验证书）
+
+EASTMONEY_UT = eastmoney_registry.default_ut()
 
 RISK_CONFIG = RULE_CONFIG["risk"]
 SCREENING_CONFIG = RULE_CONFIG["screening"]
@@ -166,26 +172,14 @@ def _em_clear_cooldown() -> None:
 
 # 2026-09-24: 当前网络路径下标准 clist/ulist 入口失败；push2、82/72/83.push2 的
 # /webguest 入口返回有效数据。push2delay/webguest 未通过探测，因此不列为候选。
-CLIST_URLS = [
-    "https://push2.eastmoney.com/webguest/api/qt/clist/get",
-    "https://82.push2.eastmoney.com/webguest/api/qt/clist/get",
-    "https://72.push2.eastmoney.com/webguest/api/qt/clist/get",
-    "https://83.push2.eastmoney.com/webguest/api/qt/clist/get",
-]
+# 端点统一由 eastmoney_endpoints.json 注册表维护，避免多处硬编码遗漏。
+CLIST_URLS = eastmoney_registry.endpoint_urls("clist")
 # Keep startup discovery on the same webguest route used by subsequent pages.
-CLIST_STARTUP_URLS = [
-    "https://push2.eastmoney.com/webguest/api/qt/clist/get",
-    "https://82.push2.eastmoney.com/webguest/api/qt/clist/get",
-]
+CLIST_STARTUP_URLS = eastmoney_registry.endpoint_urls("clist_startup")
 SINA_MARKET_URL = "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/Market_Center.getHQNodeData"
 SINA_PAGE_SIZE = 100
 SINA_MAX_PAGES = 70
-INDEX_URLS = [
-    "https://push2.eastmoney.com/webguest/api/qt/ulist.np/get",
-    "https://82.push2.eastmoney.com/webguest/api/qt/ulist.np/get",
-    "https://72.push2.eastmoney.com/webguest/api/qt/ulist.np/get",
-    "https://83.push2.eastmoney.com/webguest/api/qt/ulist.np/get",
-]
+INDEX_URLS = eastmoney_registry.endpoint_urls("ulist")
 # 腾讯日 K 主机列表收口在 tencent_kline 模块（引擎 / 看板 / 命令行工具共用一份），
 # 单一来源避免"改一处漏三处"；WAF 实测记录见该模块 docstring。
 TENCENT_KLINE_URLS = list(tencent_kline.TENCENT_KLINE_URLS)
@@ -207,23 +201,22 @@ EM_KLINE_FIELDS1 = "f1,f2,f3,f4,f5,f6"
 EM_KLINE_FIELDS2 = "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
 # 当日 1 分钟累计资金流序列。本地快照够不着 5/15 分钟基准时用它兜底，
 # 只走 push2 系主机的 /webguest 路由（push2his 无 /webguest，standards 路由已下线）。
-EM_FFLOW_MINUTE_URLS = [
-    "https://push2.eastmoney.com/webguest/api/qt/stock/fflow/kline/get",
-    "https://82.push2.eastmoney.com/webguest/api/qt/stock/fflow/kline/get",
-]
+EM_FFLOW_MINUTE_URLS = eastmoney_registry.endpoint_urls("fflow_kline")
 # Historical daily capital flow is served by Eastmoney's daykline endpoint.
 # Unlike the webguest intraday endpoint, push2his returns the date series.
-EM_FFLOW_DAILY_URLS = [
-    "https://push2his.eastmoney.com/api/qt/stock/fflow/daykline/get",
-    "https://1.push2his.eastmoney.com/api/qt/stock/fflow/daykline/get",
-    "https://82.push2his.eastmoney.com/api/qt/stock/fflow/daykline/get",
-]
+EM_FFLOW_DAILY_URLS = eastmoney_registry.endpoint_urls("fflow_daykline")
 LOW_OPEN_DAILY_FLOW_SESSIONS = 20
 LOW_OPEN_DAILY_FLOW_MAX_CODES_PER_ROUND = 20
 LOW_OPEN_DAILY_FLOW_CACHE_SECONDS = 12 * 60 * 60
-ANNOUNCEMENT_URL = "https://np-anotice-stock.eastmoney.com/api/security/ann"
+ANNOUNCEMENT_URL = eastmoney_registry.endpoint_urls("anotice")[0]
+MARKET_FETCH_MAX_SPAN_SECONDS = 120.0
+EM_MAX_REQUESTS_PER_ROUND = 400
+LOW_OPEN_DAILY_FLOW_ENDPOINT_DEGRADE_SECONDS = 120.0
+LOW_OPEN_WASH_MAX_SECONDS = 8.0
+_LOW_OPEN_DAILY_FLOW_DEGRADED_UNTIL: float = 0.0
+_LOW_OPEN_DAILY_FLOW_DEGRADED_REASON: str = ""
 
-CLIST_FIELDS = "f12,f14,f2,f3,f4,f5,f6,f7,f8,f10,f15,f16,f17,f18,f20,f21,f100,f124,f62,f184,f66,f69,f72,f75,f78,f81,f84,f87"
+CLIST_FIELDS = "f12,f13,f14,f2,f3,f4,f5,f6,f7,f8,f10,f15,f16,f17,f18,f20,f21,f100,f124,f62,f184,f66,f69,f72,f75,f78,f81,f84,f87"
 INDEX_SECIDS = "1.000001,0.399001,1.000300,0.399006"
 
 DECISION_CASH = "cash"
@@ -369,6 +362,85 @@ WATCH_ANNOUNCEMENT_KEYWORDS = list(ANNOUNCEMENT_CONFIG["watch_keywords"])
 ANNOUNCEMENT_IGNORE_KEYWORDS = list(ANNOUNCEMENT_CONFIG["ignore_keywords"])
 
 
+def _get_thread_session(kind: str):
+    """Return a thread-owned reusable requests.Session (preserving test monkeypatches)."""
+    if requests is None:
+        return None
+    if kind == "direct":
+        if REQUESTS_DIRECT_SESSION is not _ORIG_REQUESTS_DIRECT_SESSION:
+            return REQUESTS_DIRECT_SESSION
+    elif kind == "proxy":
+        if REQUESTS_SESSION is not _ORIG_REQUESTS_SESSION:
+            return REQUESTS_SESSION
+    session_cls = getattr(requests, "Session", None)
+    if not callable(session_cls):
+        return REQUESTS_DIRECT_SESSION if kind == "direct" else REQUESTS_SESSION
+    mapping = getattr(_THREAD_HTTP_SESSIONS, "sessions", None)
+    if mapping is None:
+        mapping = {}
+        _THREAD_HTTP_SESSIONS.sessions = mapping
+    sess = mapping.get(kind)
+    if sess is None:
+        sess = session_cls()
+        sess.trust_env = (kind == "proxy")
+        mapping[kind] = sess
+    return sess
+
+
+_BUDGET_CTX = threading.local()
+
+
+class _BudgetCategoryScope:
+    def __init__(self, category: str):
+        self.category = category
+        self._prev = None
+
+    def __enter__(self):
+        self._prev = getattr(_BUDGET_CTX, "category", None)
+        _BUDGET_CTX.category = self.category
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        if self._prev is None:
+            if hasattr(_BUDGET_CTX, "category"):
+                delattr(_BUDGET_CTX, "category")
+        else:
+            _BUDGET_CTX.category = self._prev
+        return False
+
+
+def _current_budget_category(explicit: Optional[str] = None) -> str:
+    if explicit:
+        return explicit
+    return str(getattr(_BUDGET_CTX, "category", None) or "other")
+
+
+def _reset_thread_session(kind: str, session_obj: Any = None, proxy_url: Optional[str] = None) -> None:
+    """Reset only the calling thread's own session after a disconnect."""
+    if proxy_url is not None:
+        network_path.reset_thread_session(proxy_url)
+        return
+    mapping = getattr(_THREAD_HTTP_SESSIONS, "sessions", None)
+    if isinstance(mapping, dict) and mapping.get(kind) is session_obj:
+        old = mapping.pop(kind, None)
+        if old is not None:
+            try:
+                old.close()
+            except Exception:
+                pass
+        return
+    # Also reset network_path's thread-local direct/proxy session if matched.
+    if session_obj is not None and session_obj not in (_ORIG_REQUESTS_DIRECT_SESSION, _ORIG_REQUESTS_SESSION):
+        try:
+            session_obj.close()
+        except Exception:
+            pass
+
+
+def _is_eastmoney_url(url: str) -> bool:
+    return "eastmoney.com" in (url or "").lower()
+
+
 def fetch_json(
     url: str,
     params: Dict[str, Any],
@@ -376,24 +448,38 @@ def fetch_json(
     retries: int = 0,
     *,
     deadline: float | None = None,
+    budget_category: Optional[str] = None,
 ) -> Any:
+    scoped = _current_budget_category(budget_category)
+    effective_category, em_endpoint = eastmoney_registry.infer_budget_category(
+        url, params, explicit=None if scoped == "other" else scoped
+    )
+    # 若线程 scope / 显式参数已给出细分类，保留之；否则用 URL/参数推断结果。
+    if scoped != "other":
+        effective_category = scoped
     errors: Dict[str, str] = {}
     independent_host = "sina.com.cn" in url
+    is_em = _is_eastmoney_url(url)
     if requests is not None:
+        direct_sess = _get_thread_session("direct")
+        proxy_sess = _get_thread_session("proxy")
         if NETWORK_MODE == "direct":
-            sessions = [("直连", REQUESTS_DIRECT_SESSION)]
+            sessions = [("直连", direct_sess)]
         elif NETWORK_MODE == "proxy":
-            sessions = [("系统代理", REQUESTS_SESSION)]
+            sessions = [("系统代理", proxy_sess)]
         elif independent_host:
             # 东财探测失败只说明东财不可用，不能因此把所有候选路径都从新浪
             # 备用源的探测/实际抓取中排除。
             sessions = network_path.ordered_independent_sessions(
-                REQUESTS_DIRECT_SESSION,
+                direct_sess,
                 deadline=deadline,
             )
         else:
             # auto：实测所有路径（直连+各候选代理端口）延迟，最快优先，不依赖系统代理设置
-            sessions = network_path.ordered_sessions(REQUESTS_DIRECT_SESSION)
+            try:
+                sessions = network_path.ordered_sessions(direct_sess, deadline=deadline)
+            except TypeError:
+                sessions = network_path.ordered_sessions(direct_sess)
 
     for attempt in range(retries + 1):
         try:
@@ -404,26 +490,69 @@ def fetch_json(
                     "Accept": "application/json,text/plain,*/*",
                     "Accept-Language": "zh-CN,zh;q=0.9",
                 }
-                for label, session in sessions:
+                for route_idx, (label, session) in enumerate(sessions):
                     remaining = deadline - time.monotonic() if deadline is not None else timeout
                     if remaining <= 0:
                         errors[label] = "deadline exceeded"
                         break
+                    if is_em:
+                        cat = "proxy_retry" if route_idx > 0 else effective_category
+                        eastmoney_registry.GLOBAL_EM_BUDGET.acquire(cat, endpoint=em_endpoint)
                     try:
+                        t_req = time.perf_counter()
                         resp = session.get(url, params=params, headers=headers, timeout=min(timeout, remaining),
                                            verify=tls_context.requests_verify())
+                        if is_em:
+                            eastmoney_registry.GLOBAL_EM_BUDGET.record_timing(
+                                time.perf_counter() - t_req,
+                                category=("proxy_retry" if route_idx > 0 else effective_category),
+                                endpoint=em_endpoint,
+                            )
+                        status_code = getattr(resp, "status_code", 200)
+                        if status_code == 429:
+                            if is_em:
+                                hdrs = getattr(resp, "headers", None) or {}
+                                wait_s = eastmoney_registry.GLOBAL_EM_BUDGET.record_429(
+                                    hdrs.get("Retry-After"), source=f"{label}:{url}"
+                                )
+                                raise eastmoney_registry.EastmoneyRateLimited(wait_s)
                         resp.raise_for_status()
+                        try:
+                            payload = resp.json()
+                        except Exception as jexc:
+                            if is_em:
+                                eastmoney_registry.GLOBAL_EM_BUDGET.record_error(
+                                    "json_parse", category=effective_category, endpoint=em_endpoint
+                                )
+                            raise jexc
+                        if is_em and isinstance(payload, dict) and payload.get("rc", 0) not in (0, "0", None):
+                            eastmoney_registry.GLOBAL_EM_BUDGET.record_error(
+                                "em_rc", category=effective_category, endpoint=em_endpoint
+                            )
                         _mark_host_ok(url)
-                        return resp.json()
+                        return payload
+                    except (eastmoney_registry.EastmoneyRateLimited, eastmoney_registry.EastmoneyBudgetExceeded):
+                        raise
                     except Exception as exc:
                         detail = " ".join(str(exc).split())[:220]
                         errors[label] = f"{type(exc).__name__}: {detail}"
-                        # RemoteDisconnected = stale pooled connection; reset pool
+                        status_code = getattr(getattr(exc, "response", None), "status_code", None)
+                        if is_em and status_code == 429:
+                            hdrs = getattr(getattr(exc, "response", None), "headers", None) or {}
+                            wait_s = eastmoney_registry.GLOBAL_EM_BUDGET.record_429(
+                                hdrs.get("Retry-After"), source=f"{label}:{url}"
+                            )
+                            raise eastmoney_registry.EastmoneyRateLimited(wait_s) from exc
+                        if is_em:
+                            kind = eastmoney_registry.classify_request_error(exc, status_code=status_code)
+                            eastmoney_registry.GLOBAL_EM_BUDGET.record_error(
+                                kind, category=effective_category, endpoint=em_endpoint
+                            )
+                        # RemoteDisconnected = stale pooled connection; reset ONLY current thread's session
                         if "RemoteDisconnected" in detail or "ConnectionReset" in detail:
-                            try:
-                                session.close()
-                            except Exception:
-                                pass
+                            sess_proxies = getattr(session, "proxies", None) or {}
+                            p_url = sess_proxies.get("https") or sess_proxies.get("http")
+                            _reset_thread_session("proxy" if label == "系统代理" else "direct", session, proxy_url=p_url)
                 _mark_host_failed(url)
                 raise NetworkUnavailable(url, errors)
             query = urllib.parse.urlencode(params)
@@ -450,26 +579,81 @@ def fetch_json(
                     except Exception as exc:
                         errors[label] = f"{type(exc).__name__}: {' '.join(str(exc).split())[:220]}"
             else:
+                if is_em:
+                    eastmoney_registry.GLOBAL_EM_BUDGET.acquire(effective_category, endpoint=em_endpoint)
                 opener = build_url_opener(NETWORK_MODE)
                 remaining = deadline - time.monotonic() if deadline is not None else timeout
                 if remaining <= 0:
                     raise TimeoutError("deadline exceeded")
+                t_req = time.perf_counter()
                 with opener.open(req, timeout=min(timeout, remaining)) as resp:
+                    if getattr(resp, "status", 200) == 429 and is_em:
+                        wait_s = eastmoney_registry.GLOBAL_EM_BUDGET.record_429(
+                            resp.headers.get("Retry-After") if resp.headers else None, source=url
+                        )
+                        raise eastmoney_registry.EastmoneyRateLimited(wait_s)
                     data = resp.read().decode("utf-8", errors="replace")
-                result = json.loads(data)
+                if is_em:
+                    eastmoney_registry.GLOBAL_EM_BUDGET.record_timing(
+                        time.perf_counter() - t_req,
+                        category=effective_category,
+                        endpoint=em_endpoint,
+                    )
+                try:
+                    result = json.loads(data)
+                except Exception as jexc:
+                    if is_em:
+                        eastmoney_registry.GLOBAL_EM_BUDGET.record_error(
+                            "json_parse", category=effective_category, endpoint=em_endpoint
+                        )
+                    raise jexc
                 _mark_host_ok(url)
                 return result
             _mark_host_failed(url)
             raise NetworkUnavailable(url, errors)
+        except (eastmoney_registry.EastmoneyRateLimited, eastmoney_registry.EastmoneyBudgetExceeded):
+            raise
         except NetworkUnavailable:
             pass
+        except urllib.error.HTTPError as exc:
+            if is_em and exc.code == 429:
+                wait_s = eastmoney_registry.GLOBAL_EM_BUDGET.record_429(
+                    exc.headers.get("Retry-After") if exc.headers else None, source=url
+                )
+                raise eastmoney_registry.EastmoneyRateLimited(wait_s) from exc
+            if is_em:
+                eastmoney_registry.GLOBAL_EM_BUDGET.record_error(
+                    "http_403" if exc.code == 403 else "http_other",
+                    category=effective_category,
+                    endpoint=em_endpoint,
+                )
+            detail = " ".join(str(exc).split())[:220]
+            errors["直连" if NETWORK_MODE == "direct" else "系统代理"] = f"{type(exc).__name__}: {detail}"
         except Exception as exc:  # network providers are not fully stable
+            if is_em:
+                eastmoney_registry.GLOBAL_EM_BUDGET.record_error(
+                    eastmoney_registry.classify_request_error(exc),
+                    category=effective_category,
+                    endpoint=em_endpoint,
+                )
             detail = " ".join(str(exc).split())[:220]
             errors["直连" if NETWORK_MODE == "direct" else "系统代理"] = f"{type(exc).__name__}: {detail}"
         if attempt < retries:
             time.sleep(0.5 * (attempt + 1))
-    # 所有路径都失败：丢弃测速缓存，下一次请求重新实测各路径
-    network_path.invalidate()
+    # 仅核心东财端点全部路径失败时才按限频规则丢弃全局测速缓存；
+    # 可选端点（如 fflow_daykline / push2ex / slist）持续断连不得清空全局测速缓存，防止探针风暴。
+    # 非东财源（腾讯/新浪日 K、巨潮公告等）失败与东财路径无关，同样不得清缓存。
+    # 东财 push2his 日 K（category=kline）是「腾讯 → 东财 → 新浪」链的备源，
+    # 该主机常断连但 push2 核心路径正常，不得据此重探。
+    optional_url = (
+        not is_em
+        or effective_category in {"fflow_daily", "sentiment", "theme_slist", "kline"}
+        or "fflow/daykline" in (url or "")
+        or "push2ex.eastmoney.com" in (url or "")
+        or "stock/slist/get" in (url or "")
+    )
+    if not optional_url:
+        network_path.invalidate(reason=f"fetch_failed:{effective_category}", force=False)
     raise NetworkUnavailable(url, errors)
 
 
@@ -871,19 +1055,27 @@ def fetch_market() -> Tuple[List[Dict[str, Any]], Optional[int]]:
             "fields": CLIST_FIELDS,
         }
 
+    fetch_started_at = time.monotonic()
+
     # --- page 1: discover total ------------------------------------------
     last_error: Optional[Exception] = None
+    rate_limited_stop = False
 
     def _fetch_first_page() -> Optional[dict]:
         """首页决定全量，失败即坠入降级；每 host 重试 2 次抗击瞬时抖动。"""
-        nonlocal last_error
+        nonlocal last_error, rate_limited_stop
         for url in _rank_urls(CLIST_STARTUP_URLS):
             for attempt in range(2):
                 try:
-                    data = fetch_json(url, _make_params(1))
+                    with _BudgetCategoryScope("market_startup"):
+                        data = fetch_json(url, _make_params(1))
                     if data.get("data") is not None:
                         return data
                     break  # 该 host 返回空 data，换下一 host
+                except (eastmoney_registry.EastmoneyRateLimited, eastmoney_registry.EastmoneyBudgetExceeded) as exc:
+                    last_error = exc
+                    rate_limited_stop = True
+                    return None
                 except Exception as exc:
                     last_error = exc
                     if attempt == 0:
@@ -902,6 +1094,9 @@ def fetch_market() -> Tuple[List[Dict[str, Any]], Optional[int]]:
         if first_data is not None:
             _em_clear_cooldown()
             MARKET_WARNINGS.clear()  # cooldown/降级相关提示已不适用
+            break
+        if rate_limited_stop:
+            MARKET_WARNINGS.append(f"东方财富触发限流/预算保护，停止首页重试：{last_error}")
             break
         if startup_round < max_rounds - 1:
             time.sleep(1.5 * (startup_round + 1))
@@ -962,74 +1157,170 @@ def fetch_market() -> Tuple[List[Dict[str, Any]], Optional[int]]:
 
     expected_pages = max(1, math.ceil(total / page_size))
     page_rows: Dict[int, List[Dict[str, Any]]] = {1: diff} if diff else {}
+    page_totals: Dict[int, Optional[int]] = {1: total} if diff else {}
+    page_stop_event = threading.Event()
 
-    def _fetch_page(pn: int) -> Tuple[int, List[Dict[str, Any]]]:
+    def _fetch_page(pn: int, *, is_retry: bool = False) -> Tuple[int, List[Dict[str, Any]], Optional[int]]:
+        if page_stop_event.is_set() or eastmoney_registry.GLOBAL_EM_BUDGET.cooldown_remaining() > 0:
+            page_stop_event.set()
+            return pn, [], None
         # 随机抖动避免固定间隔被识别为爬虫
         time.sleep(random.uniform(0.3, 0.8))
+        if page_stop_event.is_set() or eastmoney_registry.GLOBAL_EM_BUDGET.cooldown_remaining() > 0:
+            page_stop_event.set()
+            return pn, [], None
+        category = "market_retry" if is_retry else "market_page"
         for url in _rank_urls(CLIST_URLS):
             # 单 host 失败重试一次，抗击瞬时抖动/限流（之前任一异常即跳下一 host）
             for attempt in range(2):
+                if page_stop_event.is_set():
+                    return pn, [], None
                 try:
-                    data = fetch_json(url, _make_params(pn))
-                    bd = (data.get("data") or {}).get("diff") or []
+                    with _BudgetCategoryScope(category):
+                        data = fetch_json(url, _make_params(pn))
+                    body_p = data.get("data") or {}
+                    bd = body_p.get("diff") or []
+                    p_total = body_p.get("total")
                     if bd:
-                        return pn, bd
+                        return pn, bd, p_total if isinstance(p_total, int) else None
                     break  # 该 host 返回空 diff，换下一个 host 试试
+                except (eastmoney_registry.EastmoneyRateLimited, eastmoney_registry.EastmoneyBudgetExceeded):
+                    page_stop_event.set()
+                    return pn, [], None
                 except Exception:
                     if attempt == 0:
                         time.sleep(0.3)
-        return pn, []
+        return pn, [], None
 
-    def _collect_pages(pages: List[int], workers: int) -> List[int]:
+    def _collect_pages(pages: List[int], workers: int, *, is_retry: bool = False) -> List[int]:
         missing: List[int] = []
         if not pages:
             return missing
+        if page_stop_event.is_set():
+            return sorted(pages)
         with futures.ThreadPoolExecutor(max_workers=max(1, min(workers, len(pages)))) as pool:
-            futs = {pool.submit(_fetch_page, pn): pn for pn in pages}
+            futs = {pool.submit(_fetch_page, pn, is_retry=is_retry): pn for pn in pages}
             for fut in futures.as_completed(futs):
-                pn, bd = fut.result()
+                pn, bd, p_total = fut.result()
                 if bd:
                     page_rows[pn] = bd
+                    if p_total is not None:
+                        page_totals[pn] = p_total
                 else:
                     missing.append(pn)
         return sorted(missing)
 
     # Two concurrent workers cap burst rate below provider's threshold.
     # Three workers previously triggered persistent rate limiting (2026-08 batch).
-    missing_pages = _collect_pages(list(range(2, expected_pages + 1)), workers=2)
-    # 失败页重试 5 轮（指数退避 0.5/1/2/4/8s），并发随轮次递减。
-    # 交易时段东财接口偶发限流会让个别页失败，多轮退避能显著减少「快照不完整」。
+    missing_pages = _collect_pages(list(range(2, expected_pages + 1)), workers=2, is_retry=False)
+    # 失败页重试 5 轮（指数退避 0.5/1/2/4/8s），并发严格 ≤2，触发 429 冷却时立刻停止追加。
     for retry_round in range(5):
-        if not missing_pages:
+        if not missing_pages or page_stop_event.is_set():
             break
         time.sleep(0.5 * (2 ** retry_round))
-        missing_pages = _collect_pages(missing_pages, workers=max(1, 3 - (retry_round // 2)))
+        if page_stop_event.is_set():
+            break
+        retry_workers = 2 if retry_round < 2 else 1
+        missing_pages = _collect_pages(missing_pages, workers=retry_workers, is_retry=True)
 
+    raw_all_rows: List[Dict[str, Any]] = []
     for pn in sorted(page_rows):
-        if pn != 1:
-            rows.extend(page_rows[pn])
+        raw_all_rows.extend(page_rows[pn])
 
+    def _row_identity(row: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+        return eastmoney_registry.validate_security_identity(row)
+
+    seen_keys: set[Tuple[str, str]] = set()
+    deduped_rows: List[Dict[str, Any]] = []
+    duplicate_count = 0
+    invalid_identity_rows = 0
+    for row in raw_all_rows:
+        key = _row_identity(row)
+        if key is None:
+            invalid_identity_rows += 1
+            continue
+        if key in seen_keys:
+            duplicate_count += 1
+            continue
+        seen_keys.add(key)
+        deduped_rows.append(row)
+
+    rows = deduped_rows
     received_pages = len(page_rows)
-    complete = not missing_pages and received_pages == expected_pages and len(rows) >= total
+    expected_last_count = total - (expected_pages - 1) * page_size if total > 0 else 0
+    page_size_mismatch_pages = sorted(
+        pn for pn, bd in page_rows.items()
+        if (pn < expected_pages and len(bd) != page_size)
+        or (pn == expected_pages and len(bd) != expected_last_count)
+    )
+    short_pages = sorted(
+        pn for pn, bd in page_rows.items()
+        if pn < expected_pages and len(bd) < page_size
+    )
+    missing_total_pages = sorted(
+        pn for pn in page_rows
+        if pn not in page_totals or not isinstance(page_totals.get(pn), int) or int(page_totals[pn]) <= 0
+    )
+    total_mismatch_pages = sorted(
+        pn for pn, pt in page_totals.items()
+        if isinstance(pt, int) and pt != total
+    )
+    fetch_span_seconds = round(time.monotonic() - fetch_started_at, 2)
+    span_exceeded = fetch_span_seconds > MARKET_FETCH_MAX_SPAN_SECONDS
+
+    integrity_reasons: List[str] = []
+    if missing_pages:
+        integrity_reasons.append(f"缺失页{','.join(map(str, missing_pages))}")
+    if received_pages != expected_pages:
+        integrity_reasons.append(f"页数不齐({received_pages}/{expected_pages})")
+    if invalid_identity_rows > 0:
+        integrity_reasons.append(f"存在{invalid_identity_rows}条缺少有效(f13,f12)的坏行")
+    if duplicate_count > 0:
+        integrity_reasons.append(f"存在{duplicate_count}条重复证券")
+    if len(rows) != total:
+        integrity_reasons.append(f"唯一证券数与总数不符({len(rows)}/{total})")
+    if page_size_mismatch_pages:
+        integrity_reasons.append(f"分页条数不符预期(页{','.join(map(str, page_size_mismatch_pages))})")
+    if missing_total_pages:
+        integrity_reasons.append(f"分页缺少有效总数(页{','.join(map(str, missing_total_pages))})")
+    if total_mismatch_pages:
+        integrity_reasons.append(f"分页总数漂移(页{','.join(map(str, total_mismatch_pages))})")
+    if span_exceeded:
+        integrity_reasons.append(f"采集跨度过大({fetch_span_seconds:.1f}s>{MARKET_FETCH_MAX_SPAN_SECONDS:.0f}s)")
+
+    complete = not integrity_reasons
     MARKET_FETCH_STATUS.update({
+        "source": "eastmoney_push2",
         "complete": complete,
         "expected_pages": expected_pages,
         "received_pages": received_pages,
         "failed_pages": missing_pages,
         "provider_total": total,
-        "retrieved_rows": len(rows),
+        "retrieved_rows": len(raw_all_rows),
+        "unique_rows": len(rows),
+        "duplicate_count": duplicate_count,
+        "invalid_identity_rows": invalid_identity_rows,
+        "short_pages": short_pages,
+        "page_size_mismatch_pages": page_size_mismatch_pages,
+        "missing_total_pages": missing_total_pages,
+        "total_mismatch_pages": total_mismatch_pages,
+        "fetch_span_seconds": fetch_span_seconds,
+        "integrity_reasons": integrity_reasons,
     })
     if not complete:
         failed_text = ",".join(map(str, missing_pages)) if missing_pages else "无"
+        reason_text = "；".join(integrity_reasons)
         MARKET_WARNINGS.append(
             "行情全量快照不完整："
             f"应取 {expected_pages} 页，已取 {received_pages} 页，失败页 {failed_text}，"
-            f"服务端 {total} 条 / 实得 {len(rows)} 条；当前仅为局部快照，"
-            "市场宽度和板块共振已禁用"
+            f"服务端 {total} 条 / 原始 {len(raw_all_rows)} 条 / 唯一 {len(rows)} 条"
+            f"（{reason_text}）；当前仅为局部快照，"
+            "市场宽度、板块共振及新正式资格已禁用"
         )
 
     # 密集分页请求后冷却，避免紧跟的指数/板块/K线请求触发东财限流
-    time.sleep(2.0 + random.uniform(0, 1.0))
+    if not page_stop_event.is_set():
+        time.sleep(2.0 + random.uniform(0, 1.0))
     return rows, total
 
 
@@ -1043,7 +1334,8 @@ def fetch_indices() -> List[Dict[str, Any]]:
     }
     for url in _rank_urls(INDEX_URLS):
         try:
-            data = fetch_json(url, params)
+            with _BudgetCategoryScope("indices"):
+                data = fetch_json(url, params)
             _mark_host_ok(url)
             return (data.get("data") or {}).get("diff") or []
         except Exception:
@@ -1091,7 +1383,8 @@ def _fetch_sector_page(page: int) -> Tuple[List[Dict[str, Any]], Optional[int]]:
     last_error: Optional[Exception] = None
     for url in _rank_urls(CLIST_URLS):
         try:
-            data = fetch_json(url, _sector_board_params(page))
+            with _BudgetCategoryScope("sector_board"):
+                data = fetch_json(url, _sector_board_params(page))
         except Exception as exc:
             last_error = exc
             continue
@@ -1347,14 +1640,15 @@ def fetch_announcements(code: str, page_size: int = 8) -> List[str]:
     marks the stock unknown instead of upgrading it to clean.
     """
     def _primary() -> Dict[str, Any]:
-        data = fetch_json(ANNOUNCEMENT_URL, {
-            "sr": -1,
-            "page_size": page_size,
-            "page_index": 1,
-            "ann_type": "A",
-            "client_source": "web",
-            "stock_list": code,
-        }, timeout=ANNOUNCEMENT_REQUEST_TIMEOUT_SECONDS, retries=0)
+        with _BudgetCategoryScope("announcement"):
+            data = fetch_json(ANNOUNCEMENT_URL, {
+                "sr": -1,
+                "page_size": page_size,
+                "page_index": 1,
+                "ann_type": "A",
+                "client_source": "web",
+                "stock_list": code,
+            }, timeout=ANNOUNCEMENT_REQUEST_TIMEOUT_SECONDS, retries=0)
         rows = _validate_primary_announcement_response(data, code=code, page_size=page_size)
         return {
             "rows": rows[:page_size],
@@ -1890,15 +2184,16 @@ def fetch_kline(code: str, limit: int = 90) -> Tuple[List[Dict[str, float]], str
     #    因此共用 parse_k_rows。2026-09-25 该路径曾被断而停用，09-28 复测恢复。
     for url in _rank_urls(EM_KLINE_URLS):
         try:
-            data = fetch_json(url, {
-                "secid": secid_for(code),
-                "klt": 101,          # 日线
-                "fqt": 1,            # 前复权
-                "lmt": limit,
-                "end": "20500101",
-                "fields1": EM_KLINE_FIELDS1,
-                "fields2": EM_KLINE_FIELDS2,
-            }, timeout=5, retries=1)
+            with _BudgetCategoryScope("kline"):
+                data = fetch_json(url, {
+                    "secid": secid_for(code),
+                    "klt": 101,          # 日线
+                    "fqt": 1,            # 前复权
+                    "lmt": limit,
+                    "end": "20500101",
+                    "fields1": EM_KLINE_FIELDS1,
+                    "fields2": EM_KLINE_FIELDS2,
+                }, timeout=5, retries=1)
         except Exception:
             _mark_host_failed(url)
             continue
@@ -2432,7 +2727,7 @@ def _should_exclude_from_low_absorb(
 
 # ── 低开洗盘模块（低开≥2% + 高于昨收 + 均价线上 + 当日/20日主力净流入为正）──
 def fetch_daily_main_flow_history(
-    code: str, expected_date: str, *, allow_request: bool = True
+    code: str, expected_date: str, *, allow_request: bool = True, deadline: Optional[float] = None
 ) -> Dict[str, Any]:
     """Fetch 20 completed daily main-flow bars preceding the current market date.
 
@@ -2457,6 +2752,18 @@ def fetch_daily_main_flow_history(
         return {"status": "unavailable", "sessions": 0, "persistent_net": None,
                 "reason": "本轮历史资金查询额度已用完", "_request_made": False}
 
+    global _LOW_OPEN_DAILY_FLOW_DEGRADED_UNTIL, _LOW_OPEN_DAILY_FLOW_DEGRADED_REASON
+    mono_now = time.monotonic()
+    with _LOW_OPEN_DAILY_FLOW_CACHE_LOCK:
+        if mono_now < _LOW_OPEN_DAILY_FLOW_DEGRADED_UNTIL:
+            return {
+                "status": "unavailable",
+                "sessions": 0,
+                "persistent_net": None,
+                "reason": _LOW_OPEN_DAILY_FLOW_DEGRADED_REASON or "20日日频资金端点短时降级中",
+                "_request_made": False,
+            }
+
     params = {
         "secid": secid_for(code),
         "fields1": "f1,f2,f3,f7",
@@ -2468,13 +2775,38 @@ def fetch_daily_main_flow_history(
     }
     last_error: Optional[Exception] = None
     best_result: Optional[Dict[str, Any]] = None
+    endpoint_failed = False
     for url in _rank_urls(EM_FFLOW_DAILY_URLS):
+        if deadline is not None and time.monotonic() >= deadline:
+            last_error = TimeoutError("低开洗盘日频资金阶段超时")
+            endpoint_failed = True
+            break
         _pace_flow_minute_request()
+        if deadline is not None and time.monotonic() >= deadline:
+            last_error = TimeoutError("低开洗盘日频资金阶段超时")
+            endpoint_failed = True
+            break
+        req_timeout = 6
+        if deadline is not None:
+            rem = deadline - time.monotonic()
+            if rem <= 0:
+                last_error = TimeoutError("低开洗盘日频资金阶段超时")
+                endpoint_failed = True
+                break
+            req_timeout = min(6.0, rem)
         try:
-            payload = fetch_json(url, params, timeout=6)
+            with _BudgetCategoryScope("fflow_daily"):
+                payload = fetch_json(url, params, timeout=req_timeout, deadline=deadline)
+        except (eastmoney_registry.EastmoneyRateLimited, eastmoney_registry.EastmoneyBudgetExceeded) as exc:
+            last_error = exc
+            endpoint_failed = True
+            break
         except Exception as exc:
             last_error = exc
             _mark_host_failed(url)
+            if eastmoney_registry.classify_request_error(exc) == "disconnect":
+                endpoint_failed = True
+                break
             continue
         data = payload.get("data") if isinstance(payload, dict) else None
         rows = data.get("klines") if isinstance(data, dict) else None
@@ -2511,6 +2843,10 @@ def fetch_daily_main_flow_history(
             best_result = result
 
     if best_result is None:
+        if endpoint_failed or last_error is not None:
+            with _LOW_OPEN_DAILY_FLOW_CACHE_LOCK:
+                _LOW_OPEN_DAILY_FLOW_DEGRADED_UNTIL = time.monotonic() + LOW_OPEN_DAILY_FLOW_ENDPOINT_DEGRADE_SECONDS
+                _LOW_OPEN_DAILY_FLOW_DEGRADED_REASON = f"20日日频资金端点短时降级({type(last_error).__name__ if last_error else 'unavailable'})"
         best_result = {
             "status": "unavailable", "sessions": 0, "persistent_net": None,
             "reason": str(last_error) if last_error else "历史资金接口无有效数据",
@@ -2549,18 +2885,25 @@ def _qualifies_low_open_wash(e: "Enriched", daily_flow: Optional[Dict[str, Any]]
 
 
 def low_open_wash_rows(
-    enriched: List["Enriched"], expected_date: Optional[str] = None
+    enriched: List["Enriched"], expected_date: Optional[str] = None,
+    *, max_seconds: float = LOW_OPEN_WASH_MAX_SECONDS,
 ) -> List[Dict[str, Any]]:
     """Return qualified and pending low-open observations with honest 20-day status."""
     out: List[Dict[str, Any]] = []
     requested_codes: set[str] = set()
     market_date = str(expected_date or "")[:10]
+    deadline = time.monotonic() + max(0.1, float(max_seconds))
     for e in enriched:
         if not _low_open_wash_current_conditions(e):
             continue
         asof = market_date or str(getattr(e, "kdate", "") or "")[:10]
-        can_request = e.code in requested_codes or len(requested_codes) < LOW_OPEN_DAILY_FLOW_MAX_CODES_PER_ROUND
-        daily_flow = fetch_daily_main_flow_history(e.code, asof, allow_request=can_request)
+        within_time = time.monotonic() < deadline
+        can_request = within_time and (
+            e.code in requested_codes or len(requested_codes) < LOW_OPEN_DAILY_FLOW_MAX_CODES_PER_ROUND
+        )
+        daily_flow = fetch_daily_main_flow_history(
+            e.code, asof, allow_request=can_request, deadline=deadline
+        )
         if daily_flow.get("_request_made"):
             requested_codes.add(e.code)
         if daily_flow.get("status") == "complete" and not _qualifies_low_open_wash(e, daily_flow):
@@ -2606,9 +2949,11 @@ def market_summary(
     if fallback_source:
         quality_reasons.append("备用行情未提供可校验总数、兼容量比、主力资金和行业字段")
     elif fetch_status and fetch_status.get("complete") is False:
+        extra_reasons = fetch_status.get("integrity_reasons") or []
+        detail_suffix = f"：{'；'.join(extra_reasons)}" if extra_reasons else ""
         quality_reasons.append(
             "行情全量快照不完整"
-            f"（{fetch_status.get('received_pages', 0)}/{fetch_status.get('expected_pages', '?')}页）"
+            f"（{fetch_status.get('received_pages', 0)}/{fetch_status.get('expected_pages', '?')}页{detail_suffix}）"
         )
     if not provider_complete and not fallback_source:
         quality_reasons.append(f"服务端总数{provider_total}，本次仅取得{len(rows)}条")
@@ -3143,7 +3488,8 @@ def fetch_flow_minutes(code: str, expected_date: Optional[str] = None) -> List[T
     for url in _rank_urls(EM_FFLOW_MINUTE_URLS):
         _pace_flow_minute_request()
         try:
-            data = fetch_json(url, params, timeout=6)
+            with _BudgetCategoryScope("fflow_minute"):
+                data = fetch_json(url, params, timeout=6)
         except Exception as exc:
             last_error = exc
             _mark_host_failed(url)
@@ -4064,13 +4410,18 @@ def resolve_market_mode(
     宽度 = 上涨家数 / 有效涨跌家数 × 100。数据缺失按 CASH（fail-closed）。
     """
     c = {**DEFAULT_INTERSECTION_CONFIG, **(cfg or {})}
+    degraded_breadth = bool((breadth or {}).get("degraded")) or (breadth or {}).get("resonance_usable") is False
     adv = (breadth or {}).get("adv")
     valid = (breadth or {}).get("valid_change")
     breadth_pct: Optional[float] = None
-    if is_number(adv) and is_number(valid) and valid > 0:
+    if not degraded_breadth and is_number(adv) and is_number(valid) and valid > 0:
         breadth_pct = adv / valid * 100
     reasons: List[str] = []
-    if breadth_pct is None:
+    if degraded_breadth:
+        mode = "CASH"
+        q_reason = (breadth or {}).get("quality_reason") or "行情快照不完整/降级"
+        reasons.append(f"市场宽度不可用({q_reason})，按空仓环境处理")
+    elif breadth_pct is None:
         mode = "CASH"
         reasons.append("市场宽度数据缺失，按空仓环境处理")
     elif breadth_pct >= float(c["market_breadth_normal"]):
@@ -4295,11 +4646,51 @@ def evaluate_intersection_states(
             return False, f"市场环境CASH(宽度{breadth_pct}%)，暂停新开仓"
         return True, ""
 
-    def _count_confirm(item: Dict[str, Any], count_key: str, snap_key: str, passed: bool) -> int:
-        """连续确认按不同快照计数：同一 snapshot_id 不重复计数（需求6）。"""
+    def _parse_quote_ts(row: Dict[str, Any]) -> Optional[float]:
+        return _breakout_snapshot_epoch(row.get("timestamp") or row.get("f124"))
+
+    def _parse_minute_bar_ts(minute_info: Optional[Dict[str, Any]]) -> Optional[float]:
+        return _breakout_snapshot_epoch((minute_info or {}).get("last_bar_at"))
+
+    def _count_confirm(
+        item: Dict[str, Any],
+        count_key: str,
+        snap_key: str,
+        passed: bool,
+        *,
+        row: Optional[Dict[str, Any]] = None,
+        minute_info: Optional[Dict[str, Any]] = None,
+        check_minute: bool = False,
+    ) -> int:
+        """连续确认按独立新证据计数：同时校验批次 snap_id 与单股来源行情/分时时间严格递增。
+
+        避免“其他股票更新了全市场最大 f124，但目标股行情或分时未更新/时间倒退”时重复计次。
+        """
         if item.get(snap_key) == snap_id:
             return int(item.get(count_key) or 0)
+
+        q_ts_key = f"{snap_key}_quote_ts"
+        m_ts_key = f"{snap_key}_minute_ts"
+        cur_q_ts = _parse_quote_ts(row or {})
+        prev_q_ts = item.get(q_ts_key)
+        cur_m_ts = _parse_minute_bar_ts(minute_info) if check_minute else None
+        prev_m_ts = item.get(m_ts_key) if check_minute else None
+
+        if cur_q_ts is None or (check_minute and cur_m_ts is None):
+            item[count_key] = 0
+            return 0
+
+        # 单股行情时间重复或倒退：不算新证据（不重复计次，也不因旧数据清零）
+        if prev_q_ts is not None and cur_q_ts <= float(prev_q_ts):
+            return int(item.get(count_key) or 0)
+        # 回踩确认场景下，若分时 bar 时间戳存在且未递增（重复或倒退），同样不计新确认
+        if check_minute and cur_m_ts is not None and prev_m_ts is not None and cur_m_ts <= float(prev_m_ts):
+            return int(item.get(count_key) or 0)
+
         item[snap_key] = snap_id
+        item[q_ts_key] = cur_q_ts
+        if check_minute:
+            item[m_ts_key] = cur_m_ts
         item[count_key] = (int(item.get(count_key) or 0) + 1) if passed else 0
         return item[count_key]
 
@@ -4481,11 +4872,22 @@ def evaluate_intersection_states(
         if not fresh:
             retest_confirmed = False
             item["data_block_reason"] = m_block
+        elif _parse_quote_ts(row) is None or _parse_minute_bar_ts(minute_info) is None:
+            retest_confirmed = False
+            item["data_block_reason"] = "个股行情或分钟K缺少有效来源时间"
         else:
             item["data_block_reason"] = ""
         item["retest_confirmed"] = bool(retest_confirmed)
 
-        count = _count_confirm(item, "consecutive_confirmations", "last_confirm_snapshot_id", retest_confirmed)
+        count = _count_confirm(
+            item,
+            "consecutive_confirmations",
+            "last_confirm_snapshot_id",
+            retest_confirmed,
+            row=row,
+            minute_info=minute_info,
+            check_minute=True,
+        )
 
         if phase == PHASE_WAIT_RETEST:
             if retest_confirmed and count >= 1:
@@ -4494,6 +4896,7 @@ def evaluate_intersection_states(
         if phase == PHASE_RETEST_READY:
             if not retest_confirmed:
                 item["phase"] = PHASE_WAIT_RETEST    # 确认中断，回到等待并重新计数
+                item["consecutive_confirmations"] = 0
                 return
             if count >= retest_need:                 # 连续第2次确认（不同快照）
                 allowed, block = _entry_allowed(risk, str(row.get("flow_veto") or ""))
@@ -4508,6 +4911,7 @@ def evaluate_intersection_states(
             # 维持资格需条件持续成立；结构失守但未触发失效 → 退回等待回踩
             if not retest_confirmed:
                 item["phase"] = PHASE_WAIT_RETEST
+                item["consecutive_confirmations"] = 0
                 item["invalid_reason"] = None
             return
 
@@ -4618,7 +5022,14 @@ def evaluate_intersection_states(
 
         gate_failures = row.get("gate_failures") or []
         eligible = bool(row.get("pre_intersection_eligible"))
-        count = _count_confirm(item, "pre_confirmations", "last_pre_snapshot_id", eligible)
+        count = _count_confirm(
+            item,
+            "pre_confirmations",
+            "last_pre_snapshot_id",
+            eligible,
+            row=row,
+            check_minute=False,
+        )
 
         display: Optional[str] = None
         if eligible and count >= pre_need:
@@ -5637,13 +6048,22 @@ def run_screening_core(
 
     set_network_mode(params.network_mode)
     MARKET_WARNINGS.clear()
+    eastmoney_registry.GLOBAL_EM_BUDGET.reset(
+        max_requests=EM_MAX_REQUESTS_PER_ROUND,
+        clear_cooldown=False,
+    )
 
     t0 = time.time()
+    stage_timings: Dict[str, float] = {}
+
+    t_stage = time.time()
     market, total = fetch_market()
     market_fetch_status = get_market_fetch_status()
     fallback_snapshot = market_fetch_status.get("source") == "sina_fallback"
-    hooks.log_line(f"[计时] 行情分页: {time.time() - t0:.1f}s  ({len(market)} 条)")
+    stage_timings["market_pagination"] = round(time.time() - t_stage, 2)
+    hooks.log_line(f"[计时] 行情分页: {stage_timings['market_pagination']:.1f}s  ({len(market)} 条)")
 
+    t_stage = time.time()
     if fallback_snapshot:
         indices_raw: List[Dict[str, Any]] = []
         sector_boards: List[Dict[str, Any]] = []
@@ -5651,16 +6071,20 @@ def run_screening_core(
     else:
         indices_raw = fetch_indices()
         sector_boards = fetch_sector_indices()
+    stage_timings["indices_and_boards"] = round(time.time() - t_stage, 2)
+    hooks.log_line(f"[计时] 指数板块: {stage_timings['indices_and_boards']:.1f}s")
 
     boards_in_use = normalize_boards(params.enabled_boards)
     mode_list = ["all"] if modes == {"strict", "low", "watchlist"} else sorted(modes)
     prefetch = filter_prefetch(market, mode_list, boards=boards_in_use)
+    t_stage = time.time()
     enriched, errors = enrich_all(prefetch, max(1, params.workers), hooks.fetch_kline_fn)
-    hooks.log_line(f"[计时] K线增强: {time.time() - t0:.1f}s  ({len(enriched)} 只)")
     if hooks.on_enriched is not None:
         hooks.on_enriched({e.code: e for e in enriched})
     if hooks.save_kline_cache is not None:
         hooks.save_kline_cache()
+    stage_timings["kline_enrich"] = round(time.time() - t_stage, 2)
+    hooks.log_line(f"[计时] K线增强: {stage_timings['kline_enrich']:.1f}s  ({len(enriched)} 只)")
 
     if fallback_snapshot:
         MARKET_WARNINGS.append(
@@ -5671,6 +6095,7 @@ def run_screening_core(
     stats = sector_stats(market, breadth, boards=boards_in_use)
 
     # --- capital flow: load history, compute increments, classify ---
+    t_stage = time.time()
     flow_history = load_flow_history()
     has_snapshot = bool(flow_history)
     latest_ts = max([r.get("f124") or 0 for r in market] or [0])
@@ -5694,12 +6119,23 @@ def run_screening_core(
         MARKET_WARNINGS.append(
             "超大单为负（框架一票否决，禁止正式买入建议）：" + "、".join(vetoed_codes)
         )
-    save_flow_history(enriched, flow_history, hooks.state_commit)
+    incomplete_snapshot = market_fetch_status.get("complete") is False
+    if incomplete_snapshot or fallback_snapshot:
+        flow_history_saved = False
+        MARKET_WARNINGS.append(
+            "行情快照不完整或已降级，已跳过写入正式 5/15 分钟资金基准，避免污染后续增量计算。"
+        )
+    else:
+        save_flow_history(enriched, flow_history, hooks.state_commit)
+        flow_history_saved = True
+    stage_timings["flow_baseline"] = round(time.time() - t_stage, 2)
     hooks.log_line(
-        f"[计时] 资金流向: 历史{'有' if has_snapshot else '无'} ({len(flow_history)} 只)"
+        f"[计时] 资金流向: {stage_timings['flow_baseline']:.1f}s  "
+        f"历史{'有' if has_snapshot else '无'} ({len(flow_history)} 只)"
         f"；分钟序列补齐 {flow_minute_filled} 只"
     )
 
+    t_pool_start = time.time()
     after_1420 = is_after_tail_risk(ts)
 
     # ── 完整候选池：排序后保留全量，top 只在最后裁剪展示 ──────────────
@@ -5851,6 +6287,12 @@ def run_screening_core(
         if row.get("code")
     })
 
+    stage_timings["pool_build"] = round(time.time() - t_pool_start, 2)
+    t_wash_start = time.time()
+    low_open_wash = low_open_wash_rows(enriched, expected_date=ts.strftime("%Y-%m-%d"))
+    stage_timings["low_open_wash"] = round(time.time() - t_wash_start, 2)
+    hooks.log_line(f"[计时] 候选池构建: {stage_timings['pool_build']:.1f}s；低开洗盘: {stage_timings['low_open_wash']:.1f}s")
+
     extra_meta = hooks.extra_meta
     if callable(extra_meta):
         extra_meta = extra_meta()
@@ -5906,8 +6348,9 @@ def run_screening_core(
         "watchlist": raw_watchlist,
         "sector_indices": sector_indices,
         "has_snapshot": has_snapshot,
+        "flow_history_saved": flow_history_saved,
         "flow_minute_filled": flow_minute_filled,
-        "low_open_wash": low_open_wash_rows(enriched, expected_date=ts.strftime("%Y-%m-%d")),
+        "low_open_wash": low_open_wash,
     }
 
     # 看板专有列表（负超单观察等）在公告核验前并入，确保它们与正式池读到同一份风险结果。
@@ -5964,8 +6407,10 @@ def run_screening_core(
             progress_callback=hooks.announce_progress,
         )
         apply_announcement_pool_gates(result)
-        hooks.log_line(f"[计时] 公告检查: {time.time() - t_ann_start:.1f}s")
+        stage_timings["announcements"] = round(time.time() - t_ann_start, 2)
+        hooks.log_line(f"[计时] 公告检查: {stage_timings['announcements']:.1f}s")
     else:
+        stage_timings["announcements"] = 0.0
         result["announcement_check_available"] = False
         result["announcement_unknown_codes"] = sorted({
             str(row.get("code"))
@@ -5974,6 +6419,7 @@ def run_screening_core(
             if _row_risk_status(row) == RISK_UNKNOWN
         })
         apply_announcement_pool_gates(result)
+    t_post_start = time.time()
 
     # 汇总统一公告风控字典。公告查询结果是唯一权威来源；其它池子只
     # 用来补齐查询结果缺失的代码，且缺失状态一律 unknown（fail-closed）。
@@ -6083,7 +6529,14 @@ def run_screening_core(
     # 每行标注交易板（三板同表时必须可辨）。放在最后：资金优选、交集状态机、
     # 观察池突破升级后的观察池都是在此之后才生成的派生栏目，早标注会漏掉它们。
     stamp_board_fields(result)
-    result["meta"]["elapsed_seconds"] = round(time.time() - t0, 1)
+    stage_timings["post_processing"] = round(time.time() - t_post_start, 2)
+    stage_timings["total"] = round(time.time() - t0, 2)
+    accounted = sum(v for k, v in stage_timings.items() if k != "total")
+    stage_timings["other_overhead"] = round(max(0.0, stage_timings["total"] - accounted), 2)
+    result["meta"]["stage_timings"] = stage_timings
+    result["meta"]["eastmoney_budget"] = eastmoney_registry.GLOBAL_EM_BUDGET.snapshot()
+    result["meta"]["elapsed_seconds"] = round(stage_timings["total"], 1)
+    hooks.log_line(f"[计时] 排名状态机: {stage_timings['post_processing']:.1f}s")
     hooks.log_line(f"[计时] 总计: {result['meta']['elapsed_seconds']:.1f}s")
     return result
 
