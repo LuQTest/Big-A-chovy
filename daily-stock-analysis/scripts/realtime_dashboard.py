@@ -468,6 +468,7 @@ class ScreeningScheduler:
             get_formal_result=lambda: self.latest_result,
             get_holdings=self._load_holdings_safe,
             get_manual_focus=self._get_manual_focus_codes,
+            get_fund_watchlist=self._get_fund_watchlist_codes,
             is_enabled=lambda: bool(self.settings.get("fast_track_enabled", False)),
             is_trading_hours_fn=is_trading_hours,
         )
@@ -762,6 +763,14 @@ class ScreeningScheduler:
             positions = load_position_snapshot(path)["positions"]
             return [holding for group in positions.values() for holding in group]
         except (OSError, TypeError, ValueError, KeyError):
+            return []
+
+    def _get_fund_watchlist_codes(self) -> list:
+        import fund_watchlist
+
+        try:
+            return fund_watchlist.codes()
+        except (OSError, ValueError, RuntimeError):
             return []
 
     def _get_manual_focus_codes(self) -> list:
@@ -1271,6 +1280,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         if path == "/" or path == "/index.html":
             self._serve_static("index.html")
+        elif path == "/funds" or path.startswith("/funds/"):
+            from fund_dashboard import serve_funds
+
+            serve_funds(self, path[len("/funds"):], scheduler.fast_track.fund_snapshot)
         elif path == "/style.css":
             self._serve_static("style.css")
         elif path == "/app.js":
@@ -1283,6 +1296,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._serve_json(scheduler.latest_result or {"error": "waiting for first screening..."})
         elif path == "/api/fast-track":
             self._serve_json(scheduler.fast_track.snapshot())
+        elif path == "/api/funds-watchlist":
+            import fund_watchlist
+
+            try:
+                self._serve_json({"codes": fund_watchlist.codes()})
+            except (OSError, ValueError, RuntimeError):
+                self._serve_json({"error": "资金自选暂不可读。"}, status=503)
         elif path == "/api/status":
             self._serve_json(scheduler.get_status())
         elif path == "/api/update":
@@ -1308,7 +1328,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urlparse(self.path).path
 
-        if path == "/api/refresh":
+        if path == "/api/funds-watchlist":
+            import fund_watchlist
+
+            if self._reject_cross_origin():
+                return
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 < size <= 256:
+                    raise ValueError("自选请求格式无效。")
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict):
+                    raise ValueError("自选请求格式无效。")
+                codes = fund_watchlist.update(data.get("code"), data.get("selected"), fast_track_mod.FUNDS_WATCHLIST_LIMIT)
+            except ValueError as exc:
+                self._serve_json({"error": str(exc)}, status=400)
+            except (OSError, RuntimeError):
+                self._serve_json({"error": "资金自选暂无法保存。"}, status=503)
+            else:
+                self._serve_json({"codes": codes})
+        elif path == "/api/refresh":
             qs = parse_qs(urlparse(self.path).query)
             force = "force" in qs
             ok = scheduler.trigger_refresh(force=force)
@@ -1462,9 +1501,32 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    # 直接执行本文件时，让工作台复用当前模块及调度器，避免再次导入后
+    # 产生第二份运行状态。两个启动入口都提供导航中的全部页面与 API。
+    sys.modules.setdefault("realtime_dashboard", sys.modules[__name__])
+    from web_workbench import WorkbenchHandler
+
     parser = argparse.ArgumentParser(description="A股实时筛选看板")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    parser.add_argument("--record-funds", action="store_true", help="录制资金行情到项目资金回放目录")
+    parser.add_argument("--pilot-fast-track", action="store_true", help="启用直连资金快轨")
+    parser.add_argument("--pilot-fast-track-test", action="store_true",
+                        help="试跑 15 分钟 15 秒/8 股，到期恢复 12 秒/6 股")
     args = parser.parse_args()
+    if args.pilot_fast_track or args.pilot_fast_track_test:
+        scheduler.fast_track.pilot = True
+        scheduler.settings["fast_track_enabled"] = True
+    if args.pilot_fast_track_test:
+        scheduler.fast_track._get_fund_watchlist = None
+        scheduler.fast_track._get_manual_focus = lambda: (
+            scheduler._get_fund_watchlist_codes() + scheduler._get_manual_focus_codes()
+        )
+        scheduler.fast_track.pilot_trial_until = time.monotonic() + 15 * 60
+    if args.record_funds:
+        from fund_market_replay import CAPTURE_DIR_ENV, DEFAULT_CAPTURE_DIR
+
+        if not os.environ.get(CAPTURE_DIR_ENV, "").strip():
+            os.environ[CAPTURE_DIR_ENV] = str(DEFAULT_CAPTURE_DIR)
 
     # Auto-kill any stale process occupying the port
     import subprocess
@@ -1480,7 +1542,7 @@ def main() -> int:
     except Exception:
         pass
 
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), DashboardHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), WorkbenchHandler)
     _attach_server(server)
     try:
         scheduler.start()

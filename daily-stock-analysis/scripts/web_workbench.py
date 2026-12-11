@@ -727,7 +727,7 @@ class WorkbenchHandler(dash.DashboardHandler):
     def do_GET(self) -> None:  # noqa: D102
         parsed = urlparse(self.path)
         path = parsed.path
-        if path.startswith("/api/") and self._reject_cross_origin():
+        if (path.startswith("/api/") or path.startswith("/funds/api/")) and self._reject_cross_origin():
             return
         if path == "/workbench" or path == "/workbench.html":
             self._serve_workbench_static("index.html")

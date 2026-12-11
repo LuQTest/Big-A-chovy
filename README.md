@@ -28,6 +28,21 @@
 
 完整更新记录见 [`CHANGELOG.md`](CHANGELOG.md)。
 
+### 日 K 预览验证
+
+先盘后给少量样本补入已收盘的前复权日 K。将日期换成最近一个已收盘交易日。两个命令使用同一个验证状态目录，不与正在运行的正式看板共用目录或端口。隔离实例与正式实例应分时运行。
+
+```bash
+A_SHARE_STATE_DIR=/tmp/a-share-kline-state \
+  python3 daily-stock-analysis/scripts/realtime_engine.py --through 2026-12-11 600000 000001
+
+A_SHARE_STATE_DIR=/tmp/a-share-kline-state A_SHARE_REPORT_DIR=/tmp/a-share-kline-reports \
+  A_SHARE_SHADOW_DATA_DIR=/tmp/a-share-kline-shadow A_SHARE_KLINE_LOCAL_MODE=shadow \
+  python3 daily-stock-analysis/scripts/realtime_dashboard.py --no-browser --pilot-fast-track
+```
+
+在 `/api/data` 的 `meta.local_kline` 查看 `match`、`different_metrics_or_gate` 和 `different_bar`。`different_bar` 表示线上与本地快照不是同一根观察值，需另取同步样本。对账模式保持线上筛选结果。验收后可在隔离实例用 `A_SHARE_KLINE_LOCAL_MODE=prefer` 验证优先走本地，昨收口径、日期或报价新鲜度校验失败时自动走原有日 K 来源。
+
 ### 软件内更新提示
 
 工作台和实时看板顶部会显示本机版本，发现同渠道新版本时给出提示、更新内容和升级命令。**不自动下载、不自动替换、不重启**，也不会在交易时段弹窗打断操作。

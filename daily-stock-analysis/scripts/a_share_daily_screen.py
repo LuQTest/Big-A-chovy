@@ -211,6 +211,7 @@ LOW_OPEN_DAILY_FLOW_CACHE_SECONDS = 12 * 60 * 60
 ANNOUNCEMENT_URL = eastmoney_registry.endpoint_urls("anotice")[0]
 MARKET_FETCH_MAX_SPAN_SECONDS = 120.0
 EM_MAX_REQUESTS_PER_ROUND = 400
+EM_FAST_TRACK_RESERVED_REQUESTS = 8
 LOW_OPEN_DAILY_FLOW_ENDPOINT_DEGRADE_SECONDS = 120.0
 LOW_OPEN_WASH_MAX_SECONDS = 8.0
 _LOW_OPEN_DAILY_FLOW_DEGRADED_UNTIL: float = 0.0
@@ -449,6 +450,8 @@ def fetch_json(
     *,
     deadline: float | None = None,
     budget_category: Optional[str] = None,
+    direct_only: bool = False,
+    max_routes: Optional[int] = None,
 ) -> Any:
     scoped = _current_budget_category(budget_category)
     effective_category, em_endpoint = eastmoney_registry.infer_budget_category(
@@ -463,7 +466,7 @@ def fetch_json(
     if requests is not None:
         direct_sess = _get_thread_session("direct")
         proxy_sess = _get_thread_session("proxy")
-        if NETWORK_MODE == "direct":
+        if direct_only or NETWORK_MODE == "direct":
             sessions = [("直连", direct_sess)]
         elif NETWORK_MODE == "proxy":
             sessions = [("系统代理", proxy_sess)]
@@ -480,6 +483,8 @@ def fetch_json(
                 sessions = network_path.ordered_sessions(direct_sess, deadline=deadline)
             except TypeError:
                 sessions = network_path.ordered_sessions(direct_sess)
+        if max_routes is not None:
+            sessions = sessions[:max_routes]
 
     for attempt in range(retries + 1):
         try:
@@ -2107,6 +2112,7 @@ KLINE_SOURCE_LABELS = {
     "tencent_qfq": "腾讯前复权日K",
     "sina_daily": "新浪日K(可能不复权)",
     "eastmoney_qfq": "东财前复权日K",
+    "local_qfq_snapshot": "本地前复权历史 + 盘中日K",
 }
 
 
@@ -2179,7 +2185,8 @@ def fetch_kline(code: str, limit: int = 90) -> Tuple[List[Dict[str, float]], str
         _note_tencent_kline_result(True if not all_hosts_failed else False)
     # 2. 东财 push2his 前复权（并列备源，与腾讯非同厂商）。列序与腾讯 qfqday 前 6 列一致，
     #    因此共用 parse_k_rows。2026-09-25 该路径曾被断而停用，09-28 复测恢复。
-    for url in _rank_urls(EM_KLINE_URLS):
+    # 每只股票最多试两个东财主机，每个主机只走一条路径且不重试。
+    for url in _rank_urls(EM_KLINE_URLS)[:2]:
         try:
             with _BudgetCategoryScope("kline"):
                 data = fetch_json(url, {
@@ -2190,7 +2197,9 @@ def fetch_kline(code: str, limit: int = 90) -> Tuple[List[Dict[str, float]], str
                     "end": "20500101",
                     "fields1": EM_KLINE_FIELDS1,
                     "fields2": EM_KLINE_FIELDS2,
-                }, timeout=5, retries=1)
+                }, timeout=5, max_routes=1)
+        except (eastmoney_registry.EastmoneyRateLimited, eastmoney_registry.EastmoneyBudgetExceeded):
+            break
         except Exception:
             _mark_host_failed(url)
             continue
@@ -2225,9 +2234,16 @@ def fetch_kline(code: str, limit: int = 90) -> Tuple[List[Dict[str, float]], str
 def enrich(
     row: Dict[str, Any],
     fetch_kline_fn: Optional[Callable[..., Tuple[List[Dict[str, float]], str]]] = None,
+    snapshot_kline_fn: Optional[Callable[..., Tuple[List[Dict[str, float]], str]]] = None,
 ) -> Optional[Enriched]:
     r = normalize_row(row)
-    rows, source = (fetch_kline_fn or fetch_kline)(r["code"], 90)
+    rows, source = (
+        snapshot_kline_fn(r) if snapshot_kline_fn else (fetch_kline_fn or fetch_kline)(r["code"], 90)
+    )
+    return enrich_with_kline(r, rows, source)
+
+
+def enrich_with_kline(r, rows, source) -> Optional[Enriched]:
     if len(rows) < 65:
         return None
     closes = [x["close"] for x in rows]
@@ -3050,11 +3066,12 @@ def enrich_all(
     rows: List[Dict[str, Any]],
     workers: int,
     fetch_kline_fn: Optional[Callable[..., Tuple[List[Dict[str, float]], str]]] = None,
+    snapshot_kline_fn: Optional[Callable[..., Tuple[List[Dict[str, float]], str]]] = None,
 ) -> Tuple[List[Enriched], List[str]]:
     out: List[Enriched] = []
     errors: List[str] = []
     with futures.ThreadPoolExecutor(max_workers=workers) as pool:
-        future_map = {pool.submit(enrich, r, fetch_kline_fn): str(r.get("f12")) for r in rows}
+        future_map = {pool.submit(enrich, r, fetch_kline_fn, snapshot_kline_fn): str(r.get("f12")) for r in rows}
         for fut in futures.as_completed(future_map):
             code = future_map[fut]
             try:
@@ -6000,6 +6017,7 @@ class ScreeningHooks:
     announce_progress: Optional[Callable[[int, int, str, str, str], None]] = None
     state_commit: Optional[state_commit.RoundCommit] = None
     fetch_kline_fn: Optional[Callable[..., Any]] = None
+    snapshot_kline_fn: Optional[Callable[..., Any]] = None
     source_suffix: str = ""
     extra_meta: Any = None                      # dict 或返回 dict 的可调用对象
     build_extras: Optional[Callable[..., Dict[str, Any]]] = None
@@ -6048,6 +6066,7 @@ def run_screening_core(
     eastmoney_registry.GLOBAL_EM_BUDGET.reset(
         max_requests=EM_MAX_REQUESTS_PER_ROUND,
         clear_cooldown=False,
+        fast_track_reserve=EM_FAST_TRACK_RESERVED_REQUESTS,
     )
 
     t0 = time.time()
@@ -6058,6 +6077,17 @@ def run_screening_core(
     market_fetch_status = get_market_fetch_status()
     fallback_snapshot = market_fetch_status.get("source") == "sina_fallback"
     stage_timings["market_pagination"] = round(time.time() - t_stage, 2)
+    capture_dir = os.environ.get("A_SHARE_FUNDS_CAPTURE_DIR", "").strip()
+    if capture_dir:
+        from fund_market_replay import append_capture
+
+        try:
+            append_capture(
+                capture_dir, market, market_fetch_status, total,
+                normalize_boards(params.enabled_boards), board_of, time.time(),
+            )
+        except OSError as exc:
+            hooks.log_line(f"资金回放录制失败: {exc}")
     hooks.log_line(f"[计时] 行情分页: {stage_timings['market_pagination']:.1f}s  ({len(market)} 条)")
 
     t_stage = time.time()
@@ -6075,7 +6105,11 @@ def run_screening_core(
     mode_list = ["all"] if modes == {"strict", "low", "watchlist"} else sorted(modes)
     prefetch = filter_prefetch(market, mode_list, boards=boards_in_use)
     t_stage = time.time()
-    enriched, errors = enrich_all(prefetch, max(1, params.workers), hooks.fetch_kline_fn)
+    if (hooks.snapshot_kline_fn and market_fetch_status.get("complete")
+            and market_fetch_status.get("source") == "eastmoney_push2"):
+        enriched, errors = enrich_all(prefetch, max(1, params.workers), hooks.fetch_kline_fn, hooks.snapshot_kline_fn)
+    else:
+        enriched, errors = enrich_all(prefetch, max(1, params.workers), hooks.fetch_kline_fn)
     if hooks.on_enriched is not None:
         hooks.on_enriched({e.code: e for e in enriched})
     if hooks.save_kline_cache is not None:

@@ -13,7 +13,9 @@
 
 from __future__ import annotations
 
+from collections import deque
 from datetime import datetime
+from functools import partial
 import math
 import threading
 import time
@@ -22,12 +24,17 @@ from zoneinfo import ZoneInfo
 
 import a_share_daily_screen as scr
 import eastmoney_registry as reg
+from fund_flow_windows import _session_key
+from fund_market_replay import build_replay, quote
 
 TZ = ZoneInfo("Asia/Shanghai")
 
 FAST_TRACK_DEFAULT_INTERVAL = 12.0   # 10-15s 采集目标
 FAST_TRACK_MAX_CODES = 60            # 单次 ulist.np 请求上限
+FUNDS_FOCUS_LIMIT = 8
+FUNDS_WATCHLIST_LIMIT = 15
 FAST_TRACK_STALE_SECONDS = 90.0      # 单股行情超过此年龄视为过期，撤下触达提示
+FOCUS_FUNDS_MAX_AGE = 30            # 短窗和相邻两次采样的时效上限
 FAST_TRACK_VWAP_BAND_PCT = 0.15      # VWAP ±0.15% 触达提示区间（规则买点为 ±0.1%，略宽 0.05% 提前提醒）
 FAST_TRACK_ULIST_FIELDS = "f12,f13,f14,f2,f3,f5,f6,f15,f16,f18,f124,f62,f184,f66,f69"
 
@@ -96,6 +103,7 @@ def fetch_fast_quotes(
     *,
     deadline: Optional[float] = None,
     fetch_json_fn: Optional[Callable[..., Any]] = None,
+    primary_only: bool = False,
 ) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """使用单次 ulist.np 请求拉取焦点股最新行情与主力/超大单，受全局预算与 429 冷却约束。"""
     clean_codes = [str(c).strip() for c in codes if str(c).strip()]
@@ -114,6 +122,8 @@ def fetch_fast_quotes(
         },
     )
     urls = reg.endpoint_urls("ulist")
+    if primary_only:
+        urls = urls[:1]
     fetcher = fetch_json_fn or scr.fetch_json
     last_err: Optional[str] = None
     for url in urls:
@@ -314,6 +324,31 @@ def evaluate_fast_track_snapshot(
     return snapshot, next_source_ts
 
 
+def describe_fund_position(row: Dict[str, Any]) -> Dict[str, Any]:
+    """Describe the latest price and flow segment without judging trade eligibility."""
+    price, vwap = row["price"], row["vwap"]
+    position = ""
+    if price is not None and vwap is not None and vwap > 0:
+        distance = round((price / vwap - 1) * 100, 8)
+        if abs(distance) <= FAST_TRACK_VWAP_BAND_PCT:
+            position = "均价附近"
+        else:
+            position = "高于均价" if distance > 0 else "低于均价"
+    history = row["history"]
+    if len(history) < 2:
+        return {"position": position}
+    previous, latest = history[-2:]
+    span, net = latest["span"], latest["net"]
+    if span is None or not 0 < span <= FOCUS_FUNDS_MAX_AGE or net is None:
+        return {"position": position}
+    retreat = price is not None and previous["price"] is not None and price < previous["price"]
+    flow = "净流入" if net > 0 else "净流出" if net < 0 else "资金持平"
+    return {
+        "position": position, "flow": flow, "span": span,
+        "retreat": retreat, "net": net,
+    }
+
+
 class FastTrackRunner:
     """只读快轨后台采集器（内存态，不写任何持久化运行状态）。"""
 
@@ -326,39 +361,108 @@ class FastTrackRunner:
         is_enabled: Callable[[], bool],
         is_trading_hours_fn: Callable[[], bool],
         interval_seconds: float = FAST_TRACK_DEFAULT_INTERVAL,
+        get_fund_watchlist: Optional[Callable[[], Iterable[str]]] = None,
     ):
         self._get_formal_result = get_formal_result
         self._get_holdings = get_holdings
         self._get_manual_focus = get_manual_focus
         self._is_enabled = is_enabled
         self._is_trading_hours = is_trading_hours_fn
+        self._get_fund_watchlist = get_fund_watchlist
+        self.pilot = False
+        self.pilot_trial_until = 0.0
+        self._pilot_paused = False
         self.interval_seconds = max(10.0, min(15.0, float(interval_seconds)))
         self._stop_event = threading.Event()
         self._lock = threading.Lock()
         self._prev_source_ts: Dict[str, float] = {}
+        self._fund_frames = deque(maxlen=64)
+        self._fund_replay: Optional[Dict[str, Any]] = None
+        self._fund_requested: List[str] = []
+        self._fund_focus: List[str] = []
         self.latest_snapshot: Optional[Dict[str, Any]] = None
         self.last_error: Optional[str] = None
 
+    def _sampling_profile(self) -> tuple[float, int]:
+        if self._get_fund_watchlist is not None:
+            return 15.0, FUNDS_FOCUS_LIMIT
+        if self.pilot and time.monotonic() < self.pilot_trial_until:
+            return 15.0, 8
+        return self.interval_seconds, 6 if self.pilot else FAST_TRACK_MAX_CODES
+
     def run_once(self, *, fetch_json_fn: Optional[Callable[..., Any]] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
         formal = self._get_formal_result()
+        interval, max_codes = self._sampling_profile()
         codes = collect_focus_codes(
             formal,
             holdings=self._get_holdings(),
             manual_focus=self._get_manual_focus(),
+            max_codes=max_codes,
         )
+        focus_codes = codes
+        if self._get_fund_watchlist is not None:
+            watchlist = list(dict.fromkeys(self._get_fund_watchlist()))[:FUNDS_WATCHLIST_LIMIT]
+            codes = list(dict.fromkeys([*focus_codes, *watchlist]))
         deadline = time.monotonic() + 5.0
-        quotes, err = fetch_fast_quotes(codes, deadline=deadline, fetch_json_fn=fetch_json_fn)
+        fetcher = fetch_json_fn
+        if self.pilot and fetcher is None:
+            fetcher = partial(scr.fetch_json, direct_only=True)
+        quotes, err = fetch_fast_quotes(codes, deadline=deadline, fetch_json_fn=fetcher, primary_only=self.pilot)
+        if self.pilot and err:
+            errors = reg.GLOBAL_EM_BUDGET.snapshot().get("errors_by_category", {}).get("fast_track", {})
+            if errors.get("http_403") or reg.GLOBAL_EM_BUDGET.cooldown_remaining() > 0:
+                self._pilot_paused = True
         with self._lock:
             prev_ts = dict(self._prev_source_ts)
         snap, next_ts = evaluate_fast_track_snapshot(quotes, formal, prev_source_ts=prev_ts, now=now)
         snap["error"] = err
         snap["enabled"] = bool(self._is_enabled())
-        snap["interval_seconds"] = self.interval_seconds
+        snap["interval_seconds"] = interval
+        captured = [item for row in quotes
+                    if (item := quote(row)) is not None and item["code"] in codes
+                    and item["at"] is not None and 0 <= snap["fetched_ts"] - item["at"] <= FOCUS_FUNDS_MAX_AGE]
+        frame = {"received_at": snap["fetched_ts"], "complete": bool(captured) and not err,
+                 "total": len(codes), "boards": [], "quotes": captured}
         with self._lock:
+            self._fund_requested = codes
+            self._fund_focus = focus_codes
+            self._fund_frames.append(frame)
+            self._fund_replay = build_replay(
+                self._fund_frames, sample=True, frame_limit=1,
+                per_stock_updates=self._get_fund_watchlist is not None,
+            )
+            latest = self._fund_replay["frames"][0]
+            if latest["state"] == "complete":
+                for row in latest["data"]["rows"]:
+                    row["observation"] = describe_fund_position(row)
             self._prev_source_ts = next_ts
             self.latest_snapshot = snap
             self.last_error = err
         return snap
+
+    def fund_snapshot(self, *, now: Optional[datetime] = None) -> Dict[str, Any]:
+        """Serve the in-memory funds view without touching the provider or formal state."""
+        at = (now or datetime.now(TZ)).timestamp()
+        with self._lock:
+            frame = self._fund_replay["frames"][0] if self._fund_replay else None
+            error = self.last_error
+            requested, focus = self._fund_requested, self._fund_focus
+        if not self._is_enabled():
+            state = "disabled"
+        elif _session_key(at) is None:
+            state = "closed"
+        elif error or self._pilot_paused:
+            state = "unavailable"
+        elif (frame and frame["state"] == "complete" and frame["data"]
+                and 0 <= at - frame["data"]["asOf"] <= FOCUS_FUNDS_MAX_AGE):
+            state = "complete"
+        else:
+            state = "waiting"
+        return {"interval_seconds": self._sampling_profile()[0], "requested_codes": requested,
+                "watchlist_limit": FUNDS_WATCHLIST_LIMIT,
+                "focus_codes": focus, "replay": {"sample": False, "frames": [
+            frame if state == "complete" else {"state": state, "data": None},
+        ]}}
 
     def snapshot(self, *, now: Optional[datetime] = None) -> Dict[str, Any]:
         with self._lock:
@@ -419,12 +523,17 @@ class FastTrackRunner:
 
     def _loop(self) -> None:
         while not self._stop_event.is_set():
-            if self._is_enabled() and not _is_lunch_break(datetime.now(TZ)) and self._is_trading_hours():
+            if self._is_enabled() and not self._pilot_paused and not _is_lunch_break(datetime.now(TZ)) and self._is_trading_hours():
                 try:
                     self.run_once()
                 except Exception as exc:
                     with self._lock:
                         self.last_error = f"{type(exc).__name__}: {str(exc)[:120]}"
-                self._stop_event.wait(self.interval_seconds)
+                self._stop_event.wait(self._sampling_profile()[0])
             else:
+                with self._lock:
+                    self._fund_frames.clear()
+                    self._fund_replay = None
+                    self._fund_requested = []
+                    self._fund_focus = []
                 self._stop_event.wait(5.0)

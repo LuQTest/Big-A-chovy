@@ -26,6 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 _PLACEHOLDER_VALUES = {"", "-", "--", "none", "null", "nan"}
 _CODE_RE = re.compile(r"^[0-9A-Za-z]{4,12}$")
+_KLINE_TRANSPORT_FAILURE_LIMIT = 6
 
 
 def validate_security_identity(row: Any) -> Optional[Tuple[str, str]]:
@@ -263,11 +264,11 @@ class EastmoneyRateLimited(RuntimeError):
 class EastmoneyBudgetExceeded(RuntimeError):
     """Raised when a screening round exceeds its configured Eastmoney request budget."""
 
-    def __init__(self, issued: int, limit: int, category: str = ""):
+    def __init__(self, issued: int, limit: int, category: str = "", *, reason: str = ""):
         self.issued = issued
         self.limit = limit
         self.category = category
-        super().__init__(f"东财单轮请求预算已耗尽（已发 {issued}/{limit}，类别={category or 'default'}）")
+        super().__init__(reason or f"东财单轮请求预算已耗尽（已发 {issued}/{limit}，类别={category or 'default'}）")
 
 
 class EastmoneyRequestBudget:
@@ -277,6 +278,7 @@ class EastmoneyRequestBudget:
         self._lock = threading.Lock()
         self._default_cooldown = max(1.0, float(default_cooldown_seconds))
         self._max_requests: Optional[int] = None
+        self._fast_track_reserve = 0
         self._issued_total: int = 0
         self._by_category: Dict[str, int] = {}
         self._by_endpoint: Dict[str, int] = {}
@@ -289,9 +291,13 @@ class EastmoneyRequestBudget:
         self._rate_limit_reason: str = ""
         self._blocked_in_cooldown: int = 0
 
-    def reset(self, *, max_requests: Optional[int] = None, clear_cooldown: bool = True) -> None:
+    def reset(
+        self, *, max_requests: Optional[int] = None, clear_cooldown: bool = True,
+        fast_track_reserve: int = 0,
+    ) -> None:
         with self._lock:
             self._max_requests = max_requests
+            self._fast_track_reserve = min(max(0, fast_track_reserve), max_requests or 0)
             self._issued_total = 0
             self._by_category = {}
             self._by_endpoint = {}
@@ -333,6 +339,19 @@ class EastmoneyRequestBudget:
                 raise EastmoneyRateLimited(rem, self._rate_limit_reason)
             if self._max_requests is not None and self._issued_total >= self._max_requests:
                 raise EastmoneyBudgetExceeded(self._issued_total, self._max_requests, cat)
+            if self._max_requests is not None and self._fast_track_reserve and cat != "fast_track":
+                used_by_slow = self._issued_total - self._by_category.get("fast_track", 0)
+                slow_limit = self._max_requests - self._fast_track_reserve
+                if used_by_slow >= slow_limit:
+                    raise EastmoneyBudgetExceeded(used_by_slow, slow_limit, cat)
+            if ep == "kline" and self._max_requests is not None:
+                errors = self._errors_by_endpoint.get("kline", {})
+                failures = errors.get("disconnect", 0) + errors.get("timeout", 0)
+                if failures >= _KLINE_TRANSPORT_FAILURE_LIMIT or errors.get("http_403", 0):
+                    raise EastmoneyBudgetExceeded(
+                        self._issued_total, self._max_requests, cat,
+                        reason="东财日 K 本轮已暂停，改用其他日 K 来源",
+                    )
             self._issued_total += 1
             self._by_category[cat] = self._by_category.get(cat, 0) + 1
             self._by_endpoint[ep] = self._by_endpoint.get(ep, 0) + 1
@@ -395,6 +414,7 @@ class EastmoneyRequestBudget:
             return {
                 "issued_total": self._issued_total,
                 "max_requests": self._max_requests,
+                "fast_track_reserved": self._fast_track_reserve,
                 "by_category": dict(self._by_category),
                 "by_endpoint": dict(self._by_endpoint),
                 "errors": dict(self._errors),

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import sys
@@ -11,7 +12,7 @@ import tempfile
 import threading
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent.parent
@@ -230,6 +231,73 @@ class TestPaginationIntegrityAndFlowBaseline(unittest.TestCase):
 class TestRequestBudgetAndRetryAfter(unittest.TestCase):
     def setUp(self):
         reg.GLOBAL_EM_BUDGET.reset(clear_cooldown=True)
+
+    def test_kline_outage_does_not_starve_fast_track(self):
+        import fast_track
+
+        budget = reg.EastmoneyRequestBudget()
+        budget.reset(max_requests=400, fast_track_reserve=8)
+        codes = [f"600{i:03d}" for i in range(20)]
+        response = Mock(status_code=200)
+        response.json.return_value = {"rc": 0, "data": {
+            "diff": [{"f13": 1, "f12": code} for code in codes],
+        }}
+        direct = Mock(proxies={})
+        proxy = Mock(proxies={})
+
+        def get(url, **kwargs):
+            if "push2his" in url:
+                raise ConnectionError("RemoteDisconnected")
+            return response
+
+        direct.get.side_effect = get
+        proxy.get.side_effect = get
+        fetch_json = scr.fetch_json
+
+        def fetch(url, params, **kwargs):
+            if url == scr.SINA_KLINE_URL:
+                return []
+            return fetch_json(url, params, **kwargs)
+
+        def enrich_without_kline(code):
+            with self.assertRaisesRegex(RuntimeError, "all kline sources failed"):
+                scr.enrich(_mk_row(code))
+
+        with patch.object(reg, "GLOBAL_EM_BUDGET", budget), \
+             patch.object(scr, "_tencent_kline_ready", return_value=False), \
+             patch.object(scr, "_get_thread_session", return_value=direct), \
+             patch.object(scr, "_reset_thread_session"), \
+             patch.object(scr, "_HOST_FAILURES", {}), \
+             patch.object(scr, "_mark_host_failed"), \
+             patch.object(scr, "NETWORK_MODE", "auto"), \
+             patch.object(scr, "fetch_json", side_effect=fetch), \
+             patch.object(np, "ordered_sessions", return_value=[("直连", direct), ("代理", proxy)]):
+            with ThreadPoolExecutor(max_workers=6) as pool:
+                list(pool.map(enrich_without_kline, (f"601{i:03d}" for i in range(27))))
+
+            kline_calls = direct.get.call_count
+            self.assertGreaterEqual(kline_calls, 6)
+            self.assertLessEqual(kline_calls, 11)  # 六次失败加至多五个同批在途请求
+            proxy.get.assert_not_called()
+            limited = budget.snapshot()
+            self.assertEqual(limited["by_endpoint"]["kline"], kline_calls)
+            self.assertEqual(limited["errors_by_endpoint"]["kline"]["disconnect"], kline_calls)
+
+            for _ in range(392 - kline_calls):
+                budget.acquire("market_page")
+            with self.assertRaises(reg.EastmoneyBudgetExceeded):
+                budget.acquire("market_page")
+            for _ in range(8):
+                quotes, error = fast_track.fetch_fast_quotes(codes, primary_only=True)
+                self.assertIsNone(error)
+                self.assertEqual(len(quotes), 20)
+            self.assertEqual(budget.snapshot()["issued_total"], 400)
+            with self.assertRaises(reg.EastmoneyBudgetExceeded):
+                budget.acquire("fast_track")
+            budget.record_429("25")
+            budget.reset(max_requests=400, fast_track_reserve=8, clear_cooldown=False)
+            with self.assertRaises(reg.EastmoneyRateLimited):
+                budget.acquire("fast_track")
 
     def test_budget_counts_startup_page_probe_and_proxy_retry(self):
         """验收口径 2a：首页、补页、探针和切换代理后的重试全部计入整轮请求预算。"""
