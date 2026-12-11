@@ -1270,6 +1270,72 @@ async function fetchStatus() {
   }
 }
 
+function renderFastTrackBanner(ft) {
+  let box = document.getElementById("fast-track-banner");
+  if (!ft || !ft.enabled) {
+    if (box) box.style.display = "none";
+    return;
+  }
+  if (!box) {
+    box = document.createElement("div");
+    box.id = "fast-track-banner";
+    box.style.cssText = "margin:8px 0;padding:8px 12px;border:1px solid #30363d;border-radius:8px;background:rgba(24,34,48,0.75);font-size:12px;line-height:1.5;";
+    const anchor = document.getElementById("action-notice") || document.querySelector("main") || document.body;
+    if (anchor && anchor.parentNode) {
+      anchor.parentNode.insertBefore(box, anchor.nextSibling);
+    }
+  }
+  const alerts = Array.isArray(ft.active_alerts) ? ft.active_alerts : [];
+  const nowMs = Date.now();
+  const pageLagValues = (ft.items || [])
+    .map((it) => (it && it.source_quote_ts ? Math.max(0, (nowMs - Number(it.source_quote_ts) * 1000) / 1000) : null))
+    .filter((v) => v != null && isFinite(v));
+  const maxPageLag = pageLagValues.length ? Math.max(...pageLagValues).toFixed(1) + "s" : "-";
+  const header = `<div><strong>只读快轨</strong>（${esc(ft.interval_seconds || 12)}s 采集 · 不改写正式资格）`
+    + ` · 跟踪 ${esc(ft.tracked_count || 0)} 只 · 触达提示 ${esc(alerts.length)} 只`
+    + ` · 快轨时间 ${esc(ft.fetched_at || "-")} · 正式快照 ${esc(ft.formal_timestamp || "-")}`
+    + ` · 来源→页面延迟 ${esc(maxPageLag)}</div>`;
+  if (!alerts.length) {
+    box.style.display = "block";
+    box.innerHTML = header + `<div style="opacity:0.75;">当前无 VWAP 区间触达提示（离开区间/过期/午休/硬否决时自动撤下）。</div>`;
+    return;
+  }
+  const rowsHtml = alerts.map((it) => {
+    const lagSec = it.source_quote_ts ? Math.max(0, (nowMs - Number(it.source_quote_ts) * 1000) / 1000).toFixed(1) + "s" : "-";
+    return `<div style="margin-top:4px;padding:4px 8px;border-left:3px solid #f0b90b;background:rgba(240,185,11,0.08);">`
+      + `<strong>${esc(it.code)} ${esc(it.name)}</strong> `
+      + `<span style="color:#f0b90b;font-weight:600;">${esc(it.vwap_touch_label || "已触及 VWAP 区间 · 待规则确认")}</span>`
+      + ` ｜ 现价 ${fmtPrice(it.price)} / VWAP ${fmtPrice(it.vwap)} (${fmtPct(it.vwap_dist_pct, 2)})`
+      + ` ｜ 快轨行情 ${esc(it.source_quote_at || "-")} (延迟 ${esc(lagSec)})`
+      + ` ｜ 正式状态：${esc(it.formal_phase_label || "-")} (${esc(it.formal_timestamp || "-")})`
+      + `</div>`;
+  }).join("");
+  box.style.display = "block";
+  box.innerHTML = header + rowsHtml;
+}
+
+let fastTrackRequestPending = false;
+async function fetchFastTrack() {
+  if (fastTrackRequestPending) return;
+  fastTrackRequestPending = true;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), STATUS_INTERVAL);
+  try {
+    const resp = await fetch("/api/fast-track", { signal: controller.signal, cache: "no-store" });
+    if (!resp.ok) {
+      renderFastTrackBanner(null);
+      return;
+    }
+    const ft = await resp.json();
+    renderFastTrackBanner(ft);
+  } catch (e) {
+    renderFastTrackBanner(null);
+  } finally {
+    clearTimeout(timeout);
+    fastTrackRequestPending = false;
+  }
+}
+
 async function triggerRefresh(force = false) {
   const btn = document.getElementById(force ? "force-refresh-btn" : "refresh-btn");
   const other = document.getElementById(force ? "refresh-btn" : "force-refresh-btn");
@@ -1474,10 +1540,12 @@ document.addEventListener("DOMContentLoaded", () => {
   // Initial fetch
   fetchData();
   fetchStatus();
+  fetchFastTrack();
 
   // Start polling
   pollTimer = setInterval(fetchData, POLL_INTERVAL);
   statusTimer = setInterval(fetchStatus, STATUS_INTERVAL);
+  setInterval(fetchFastTrack, STATUS_INTERVAL);
 
   // Re-render on screen resize (switch between multi-panel and single-tab)
   let resizeTimer = null;

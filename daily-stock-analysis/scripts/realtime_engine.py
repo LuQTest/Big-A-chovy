@@ -11,12 +11,15 @@ Key optimizations over the original a_share_daily_screen:
 """
 from __future__ import annotations
 
+from collections import Counter
 import json
+import os
 import random
 import sys
 import threading
 import time
-from datetime import datetime
+import zlib
+from datetime import date, datetime, time as wall_time, timedelta
 from pathlib import Path
 from dataclasses import asdict
 from typing import Any, Dict, List, Set, Tuple
@@ -26,15 +29,21 @@ sys.path.insert(0, str(SCRIPT_DIR))
 
 import a_share_daily_screen as screen
 import dashboard_settings  # 观察模式取值单一来源（strict / observe）
+import kline_history
 import runtime_paths  # 运行状态路径唯一来源（A_SHARE_STATE_DIR 可定向到临时目录）
 import state_commit as state_commit_mod  # 回合状态提交门（超时轮不得提交运行状态）
 
 TZ = screen.TZ
 REALTIME_CONFIG = screen.RULE_CONFIG["realtime"]
-EM_TRENDS_URL = "https://push2.eastmoney.com/webguest/api/qt/stock/trends2/get"
+import eastmoney_registry
+EM_TRENDS_URL = eastmoney_registry.endpoint_urls("trends2")[0]
 
 KLINE_CACHE_FILE = runtime_paths.state_file(".kline_cache.json")
 KLINE_CACHE_TTL = 1800  # 30 min — MAs are slow-moving, don't need tick-level freshness
+# 2026-12-08：同批写入的条目会在 30 分钟后同一轮集中过期（实测 13:57 一轮 296 次未命中、
+# 日 K 阶段 40 秒）。按 code 做确定性抖动，把有效 TTL 压到 [1800-600, 1800] 秒，
+# 让同批条目在约 10 分钟窗口内错开过期。只缩短不延长，30 分钟新鲜度上限不变。
+KLINE_CACHE_TTL_JITTER = 600  # 10 min — 同批过期的错开窗口
 
 # 每个条目单独记抓取时间：code -> {"fetched_at": ts, "data": result}
 # 2026-09-26 修正：原实现用"整份缓存的保存时间"做 TTL，而保存函数每轮筛选结束都会被调用，
@@ -48,7 +57,7 @@ _kline_fail_count = 0
 
 
 def _today() -> str:
-    return datetime.now().strftime("%Y-%m-%d")
+    return datetime.now(TZ).strftime("%Y-%m-%d")
 
 
 # ── Adaptive rate limiter ────────────────────────────
@@ -134,8 +143,20 @@ def _save_kline_cache(commit: "state_commit_mod.RoundCommit | None" = None) -> N
         pass
 
 
-def _is_entry_fresh(entry: Optional[Dict[str, Any]]) -> bool:
-    """单条缓存是否仍在 TTL 内。
+def _kline_ttl_for_code(code: Optional[str]) -> float:
+    """单只股票的有效 TTL = 1800 - crc32(code) % 601，落在 [1200, 1800] 秒。
+
+    用 zlib.crc32 而不是内置 hash()：后者对字符串按进程加盐（PYTHONHASHSEED），
+    重启后同一只股票的 TTL 会变。code 为空时退回完整 1800 秒（旧行为）。
+    """
+    if code is None or str(code) == "" or KLINE_CACHE_TTL_JITTER <= 0:
+        return float(KLINE_CACHE_TTL)
+    offset = zlib.crc32(str(code).encode("utf-8")) % (KLINE_CACHE_TTL_JITTER + 1)
+    return float(KLINE_CACHE_TTL - offset)
+
+
+def _is_entry_fresh(entry: Optional[Dict[str, Any]], code: Optional[str] = None) -> bool:
+    """单条缓存是否仍在该 code 的有效 TTL 内（含按 code 的确定性抖动）。
 
     只看抓取时间，不看缓存文件日期：条目是本进程写入的，天然属于当日；
     跨日文件在 `_load_kline_cache` 已被整体丢弃。2026-09-27 修正：
@@ -146,7 +167,7 @@ def _is_entry_fresh(entry: Optional[Dict[str, Any]]) -> bool:
     if not entry:
         return False
     fetched_at = float(entry.get("fetched_at") or 0)
-    return fetched_at > 0 and (time.time() - fetched_at) <= KLINE_CACHE_TTL
+    return fetched_at > 0 and (time.time() - fetched_at) <= _kline_ttl_for_code(code)
 
 
 def _is_cache_valid() -> bool:
@@ -155,7 +176,7 @@ def _is_cache_valid() -> bool:
 
 
 def _fresh_entry_count() -> int:
-    return sum(1 for entry in _kline_cache.values() if _is_entry_fresh(entry))
+    return sum(1 for code, entry in _kline_cache.items() if _is_entry_fresh(entry, code))
 
 
 # ── Monkey-patch fetch_kline with cache + adaptive limiting ──
@@ -170,7 +191,7 @@ def _cached_fetch_kline(code: str, *args, **kwargs):
 
     # 1. 命中当日且未过 TTL 的条目 — 立即返回，不占限速
     entry = _kline_cache.get(code)
-    if _is_entry_fresh(entry):
+    if _is_entry_fresh(entry, code):
         _kline_cache_hit_count += 1
         return entry["data"]
 
@@ -194,6 +215,60 @@ def _cached_fetch_kline(code: str, *args, **kwargs):
 # ``run_screening(fetch_kline_fn=...)`` 显式注入核心，避免"导入即改写全局函数"
 # 让所有调用点（含单测）的含义随导入顺序漂移。
 _load_kline_cache()
+
+
+def _calendar():
+    from tools.data_sources.calendar import TradingCalendarService
+    from tools.data_sources.http import project_http_client
+
+    return TradingCalendarService(client=project_http_client(), request_timeout=1)
+
+
+def _snapshot_kline_round(mode, now, commit):
+    history = kline_history.read_history()
+    previous = kline_history.previous_session(now.date(), _calendar()) if history else None
+    through = (now.date() - timedelta(days=1)).isoformat()
+    updates = {}
+    counts = Counter()
+    lock = threading.Lock()
+
+    def fetch(quote):
+        code = quote["code"]
+        local = kline_history.combine_history(history.get(code, []), quote, datetime.now(TZ), previous)
+        if mode == "prefer" and local is not None:
+            with lock:
+                counts["local_used"] += 1
+            return local
+
+        provider = _cached_fetch_kline(code, 90)
+        bars = kline_history.completed_bars(provider, through)
+        comparison = None
+        if mode == "shadow" and local is not None and provider[0] and provider[1] in kline_history.QFQ_SOURCES:
+            comparison = "different_bar"
+            if kline_history.comparable_bar(local[0][-1], provider[0][-1]):
+                a = screen.enrich_with_kline(quote, *local)
+                b = screen.enrich_with_kline(quote, *provider)
+                if a is not None and b is not None:
+                    metrics = ("ma5", "ma10", "ma20", "prev_ma20", "five_ret", "dist60", "vol_vs_avg5")
+                    gates = (screen.strict_ultra, screen.strict_trend, screen.trend_observation)
+                    comparable = all(abs(getattr(a, key) - getattr(b, key)) < 1e-8 for key in metrics)
+                    same_gates = all(gate(a) == gate(b) for gate in gates)
+                    comparison = "match" if comparable and same_gates else "different_metrics_or_gate"
+        with lock:
+            if bars:
+                updates[code] = bars
+            counts["provider_used"] += 1
+            counts["local_available" if local else "local_unavailable"] += 1
+            if comparison:
+                counts[comparison] += 1
+        return provider
+
+    def save():
+        if updates:
+            pending = dict(updates)
+            commit.stage(kline_history.HISTORY_PATH, lambda: kline_history.save_history(pending))
+
+    return fetch, save, counts
 
 
 # ── Public API ───────────────────────────────────────
@@ -237,7 +312,7 @@ def prewarm_kline_cache(
     # 2026-09-26 修正：按"条目是否仍在 TTL 内"逐个判断。原先只判断"代码是否在缓存里"，
     # 于是当天已过期（>30 分钟）的条目不会被预热刷新，预热统计也失真。
     codes_to_fetch = [
-        r["f12"] for r in prefetch if not _is_entry_fresh(_kline_cache.get(str(r.get("f12", ""))))
+        r["f12"] for r in prefetch if not _is_entry_fresh(_kline_cache.get(str(r.get("f12", ""))), str(r.get("f12", "")))
     ]
 
     total_codes = len(codes_to_fetch)
@@ -611,7 +686,8 @@ def _fetch_minute_trends(code: str) -> List[Tuple[str, float, float, float, floa
         "ndays": 1,
         "iscr": 0,
     }
-    data = screen.fetch_json(EM_TRENDS_URL, params, timeout=6)
+    with screen._BudgetCategoryScope("trends2"):
+        data = screen.fetch_json(EM_TRENDS_URL, params, timeout=6)
     trends = ((data or {}).get("data") or {}).get("trends") or []
     bars = []
     for line in trends:
@@ -973,7 +1049,7 @@ def build_minute_map(result: dict, prev_items: dict) -> Dict[str, Dict[str, Any]
                 "vwap_5m": cur.get("vwap"),
                 "vol_5m": cur.get("vol"),
                 "fetch_status": "cached_after_fail" if c in errors else "ok",
-                "last_success_at": datetime.fromtimestamp(ent["time"]).strftime("%Y-%m-%d %H:%M:%S"),
+                "last_success_at": datetime.fromtimestamp(ent["time"], TZ).strftime("%Y-%m-%d %H:%M:%S"),
                 "error": errors.get(c),
             }
     return minute_map
@@ -1042,6 +1118,13 @@ def run_screening(
 
     own_commit = state_commit is None
     commit = state_commit if state_commit is not None else state_commit_mod.RoundCommit("engine-standalone")
+    local_kline_mode = os.environ.get("A_SHARE_KLINE_LOCAL_MODE", "").strip().lower()
+    snapshot_kline = save_history = None
+    kline_comparison = {}
+    if local_kline_mode in {"shadow", "prefer"}:
+        snapshot_kline, save_history, kline_comparison = _snapshot_kline_round(
+            local_kline_mode, datetime.now(TZ), commit,
+        )
 
     t0 = time.time()
     captured: Dict[str, Any] = {}
@@ -1084,6 +1167,7 @@ def run_screening(
     hooks = screen.ScreeningHooks(
         state_commit=commit,
         fetch_kline_fn=_cached_fetch_kline,
+        snapshot_kline_fn=snapshot_kline,
         source_suffix=" (公告已跳过)" if skip_announcements else "",
         extra_meta=lambda: {
             # 本轮实际执行口径：公告检查是否被跳过。页面据此判断"这份快照能不能作为
@@ -1107,6 +1191,10 @@ def run_screening(
         if own_commit:
             commit.abort()
         return {"error": screen.format_network_failure(exc)}
+
+    if save_history is not None:
+        save_history()
+        result["meta"]["local_kline"] = {"mode": local_kline_mode, **kline_comparison}
 
     enriched_by_code = captured.get("enriched_by_code") or {}
 
@@ -1142,3 +1230,45 @@ def run_screening(
 
     result["meta"]["elapsed_seconds"] = round(time.time() - t0, 1)
     return screen._sanitize_for_json(result)
+
+
+def _sync_completed_kline(argv=None):
+    import argparse
+
+    parser = argparse.ArgumentParser(description="小批量补齐已收盘的前复权日 K")
+    parser.add_argument("--through", type=date.fromisoformat, required=True, help="最近已收盘交易日 YYYY-MM-DD")
+    parser.add_argument("codes", nargs="+", help="最多 30 个六位 A 股代码")
+    args = parser.parse_args(argv)
+    codes = list(dict.fromkeys(args.codes))
+    if len(codes) > 30 or any(len(code) != 6 or not code.isascii() or not code.isdigit() for code in codes):
+        parser.error("请提供 1 至 30 个六位 A 股代码")
+    now = datetime.now(TZ)
+    if args.through > now.date() or (args.through == now.date() and now.time() < wall_time(15, 10)):
+        parser.error("当日收盘数据在北京时间 15:10 后才能补库")
+    check = _calendar().is_open(args.through)
+    if check.status != "ok" or not check.data.get("is_open"):
+        parser.error("无法确认指定日期为交易日")
+
+    through = args.through.isoformat()
+    existing = kline_history.read_history()
+    updates = {}
+    missing = []
+    eastmoney_registry.GLOBAL_EM_BUDGET.reset(max_requests=40, clear_cooldown=False)
+    for code in codes:
+        if existing.get(code) and existing[code][-1]["date"] >= through:
+            continue
+        try:
+            bars = kline_history.completed_bars(screen.fetch_kline(code, 90), through)
+        except RuntimeError:
+            bars = []
+        if bars and bars[-1]["date"] == through:
+            updates[code] = bars
+        else:
+            missing.append(code)
+    kline_history.save_history(updates)
+    print(json.dumps({"through": through, "saved": len(updates), "missing": missing}, ensure_ascii=False))
+    return int(bool(missing))
+
+
+if __name__ == "__main__":
+    raise SystemExit(_sync_completed_kline())

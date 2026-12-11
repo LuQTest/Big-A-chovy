@@ -1,8 +1,14 @@
 import unittest
 from datetime import datetime
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
+from zoneinfo import ZoneInfo
 
+import a_share_daily_screen as screen
 import realtime_dashboard as dash
+import realtime_engine as engine
+import web_workbench as workbench
 
 
 def _reset_cache():
@@ -91,6 +97,57 @@ class TradingDayTests(unittest.TestCase):
             mock_dt.now.return_value = datetime(2026, 9, 22, 10, 0)
             mock_dt.side_effect = lambda *a, **k: datetime(*a, **k)
             self.assertFalse(dash.is_trading_hours())
+
+
+class ExchangeClockTests(unittest.TestCase):
+    # Monday evening on the host is Tuesday morning at the exchange.
+    pacific_now = datetime(2026, 12, 7, 19, 10, tzinfo=ZoneInfo("America/Los_Angeles"))
+
+    def _patch_clock(self, module):
+        def now(tz=None):
+            return self.pacific_now.astimezone(tz) if tz else self.pacific_now.replace(tzinfo=None)
+
+        clock = Mock(wraps=datetime)
+        clock.now.side_effect = now
+        return patch.object(module, "datetime", clock)
+
+    def test_pacific_evening_uses_beijing_date_and_starts_a_screening_round(self):
+        _reset_cache()
+        self.addCleanup(_reset_cache)
+        scheduler = object.__new__(dash.ScreeningScheduler)
+        scheduler.settings = {"auto_shutdown": False, "auto_refresh": True, "interval": 90}
+        scheduler.is_running = scheduler.is_prewarming = scheduler.proxy_unavailable = False
+        scheduler.run_screening = Mock()
+        scheduler._stop_event = Mock()
+        scheduler._stop_event.is_set.side_effect = [False, True]
+        with self._patch_clock(dash), self._patch_clock(engine), \
+             patch.object(dash, "_fetch_official_calendar_day", return_value=(True, "szse_official")) as calendar:
+            self.assertTrue(dash.is_trading_day(self.pacific_now))
+            self.assertEqual(calendar.call_args.args[0].date().isoformat(), "2026-12-08")
+            self.assertEqual(engine._today(), "2026-12-08")
+            scheduler._loop()
+        scheduler.run_screening.assert_called_once_with()
+
+    def test_dashboard_and_workbench_name_reports_in_beijing_and_archive_same_day(self):
+        scheduler = object.__new__(dash.ScreeningScheduler)
+        job = workbench.ScreenJob()
+        job.result = {}
+        name = "A股筛选结果_20261208_1110.md"
+        with TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            dashboard_dir, workbench_dir = root / "dashboard", root / "workbench"
+            with self._patch_clock(dash), self._patch_clock(workbench), \
+                 patch.object(screen, "render_markdown", return_value="合成报告"), \
+                 patch.object(dash.ScreeningScheduler, "refresh_shadow_badges", return_value=False), \
+                 patch.object(dash, "MD_OUTPUT_DIR", dashboard_dir), \
+                 patch.object(workbench, "REPORTS_DIR", workbench_dir):
+                scheduler._save_markdown({})
+                job._render_and_save_md()
+                self.assertTrue((dashboard_dir / name).is_file())
+                self.assertTrue((workbench_dir / name).is_file())
+                scheduler._archive_markdown()
+                self.assertTrue((dashboard_dir / "20261208" / name).is_file())
+                self.assertFalse((dashboard_dir / name).exists())
 
 
 if __name__ == "__main__":

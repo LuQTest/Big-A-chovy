@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>A 股资金看板</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="vendor/echarts-6.1.0.min.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main>
+    <header class="page-heading">
+      <h1>资金看板</h1>
+      <div class="snapshot">
+        <span class="sample-label" id="source-label">模拟行情</span>
+        <span>行情时间 <time id="snapshot-time">10:18:00</time> 北京时间</span>
+        <label for="scenario" id="scenario-label">场景
+          <select id="scenario">
+            <option value="normal">数据完整</option>
+            <option value="warming">短窗采集中</option>
+            <option value="incomplete">全市场缺页</option>
+          </select>
+        </label>
+        <label class="replay-import">导入回放 <input type="file" id="replay-file" accept=".json,application/json"></label>
+        <button type="button" class="follow-button" id="follow-live" hidden>返回自动更新</button>
+        <label id="replay-step-label" hidden>回放轮次 <select id="replay-step"></select></label>
+        <a class="old-link" href="http://127.0.0.1:8765/">旧版看板 <span aria-hidden="true">↗</span></a>
+      </div>
+    </header>
+    <p id="replay-error" class="notice" role="alert" hidden></p>
+
+    <div class="workspace">
+      <section class="ranking" aria-labelledby="ranking-title">
+        <div class="panel-head">
+          <div>
+            <h2 id="ranking-title">资金流入榜</h2>
+            <p id="range-note"></p>
+          </div>
+          <div class="segmented" role="group" aria-label="行情范围">
+            <button type="button" data-scope="market" aria-pressed="true">全市场</button>
+            <button type="button" data-scope="focus" aria-pressed="false">重点跟踪</button>
+            <button type="button" data-scope="watchlist" aria-pressed="false" hidden>自选</button>
+          </div>
+        </div>
+        <div class="ranking-toolbar">
+          <div class="price-range" id="price-range" role="group" aria-label="现价区间">
+            <span>现价（元）</span>
+            <input id="price-min" type="number" value="0" min="0" step="any" required aria-label="最低现价">
+            <span aria-hidden="true">–</span>
+            <input id="price-max" type="number" value="100" min="0" step="any" placeholder="不限" aria-label="最高现价">
+            <div class="price-presets" role="group" aria-label="快捷价格">
+              <button type="button" data-price-max="">不限</button>
+              <button type="button" data-price-max="20">≤20</button>
+              <button type="button" data-price-max="50">≤50</button>
+              <button type="button" data-price-max="100" aria-pressed="true">≤100</button>
+            </div>
+          </div>
+          <input id="stock-search" type="search" placeholder="搜索代码或名称" aria-label="搜索代码或名称">
+        </div>
+        <p id="price-error" class="notice" role="status" hidden>请输入有效区间，最低价不能高于最高价。</p>
+        <div class="fund-watchlist" id="fund-watchlist" hidden>
+          <form id="watchlist-form">
+            <label for="watchlist-code">资金自选</label>
+            <input id="watchlist-code" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="六位股票代码" required>
+            <button type="submit" class="follow-button">加入</button>
+          </form>
+          <div id="watchlist-codes" class="watchlist-codes"></div>
+        </div>
+        <p id="watchlist-message" class="notice" role="status" hidden></p>
+        <div id="data-notice" class="notice" role="status" hidden></div>
+        <p class="scroll-hint">横向滑动查看其余资金窗口、均价距离和观察状态</p>
+        <div class="table-scroll" tabindex="0" role="region" aria-label="资金排名数据">
+          <table>
+            <thead>
+              <tr class="group-head">
+                <th scope="col" rowspan="2">股票</th>
+                <th scope="col" rowspan="2" class="numeric">现价</th>
+                <th scope="colgroup" colspan="2" class="flows-head" id="flows-head">主力资金净增量 <span>万元</span></th>
+                <th scope="col" rowspan="2" class="vwap-head">距均价线</th>
+                <th scope="col" rowspan="2" class="state-head">观察状态</th>
+              </tr>
+              <tr class="window-head">
+                <th scope="col" hidden><button type="button" data-window="30">约 30 秒</button></th>
+                <th scope="col" hidden><button type="button" data-window="60">1 分钟</button></th>
+                <th scope="col"><button type="button" data-window="180">3 分钟</button></th>
+                <th scope="col"><button type="button" data-window="300">5 分钟</button></th>
+              </tr>
+            </thead>
+            <tbody id="ranking-body"></tbody>
+          </table>
+        </div>
+        <div class="ranking-footer"><span id="ranking-count"></span><span>— 表示尚无可用基准</span></div>
+      </section>
+
+      <section id="detail" class="detail" aria-labelledby="detail-title" tabindex="0"></section>
+    </div>
+    <p class="fine-print">资金异动和均价触达用于观察，正式资格以筛选状态为准。</p>
+  </main>
+</body>
+</html>

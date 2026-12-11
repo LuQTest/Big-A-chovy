@@ -1,0 +1,247 @@
+{
+  "schema_version": "eastmoney-endpoints.v1",
+  "default_ut": "bd1d9ddb04089700cf9c27f6f7426281",
+  "default_headers": {
+    "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X) daily-stock-analysis/1.0",
+    "Referer": "https://quote.eastmoney.com/center/gridlist.html",
+    "Accept": "application/json,text/plain,*/*",
+    "Accept-Language": "zh-CN,zh;q=0.9"
+  },
+  "endpoints": {
+    "clist": {
+      "critical": true,
+      "hosts": [
+        "https://push2.eastmoney.com",
+        "https://82.push2.eastmoney.com",
+        "https://72.push2.eastmoney.com",
+        "https://83.push2.eastmoney.com"
+      ],
+      "path": "/webguest/api/qt/clist/get",
+      "fixed_params": {
+        "po": "1",
+        "np": "1",
+        "fltt": "2",
+        "invt": "2"
+      },
+      "headers": {
+        "Referer": "https://quote.eastmoney.com/center/gridlist.html"
+      },
+      "probe_params": {
+        "pn": "1",
+        "pz": "1",
+        "fs": "m:1+t:2",
+        "fields": "f12,f13,f14"
+      },
+      "validator": "em_clist"
+    },
+    "clist_startup": {
+      "critical": true,
+      "hosts": [
+        "https://push2.eastmoney.com",
+        "https://82.push2.eastmoney.com"
+      ],
+      "path": "/webguest/api/qt/clist/get",
+      "fixed_params": {
+        "po": "1",
+        "np": "1",
+        "fltt": "2",
+        "invt": "2"
+      },
+      "headers": {
+        "Referer": "https://quote.eastmoney.com/center/gridlist.html"
+      },
+      "probe_params": {
+        "pn": "1",
+        "pz": "1",
+        "fs": "m:0+t:6",
+        "fields": "f12,f13,f14"
+      },
+      "validator": "em_clist"
+    },
+    "ulist": {
+      "critical": true,
+      "hosts": [
+        "https://push2.eastmoney.com",
+        "https://82.push2.eastmoney.com",
+        "https://72.push2.eastmoney.com",
+        "https://83.push2.eastmoney.com"
+      ],
+      "path": "/webguest/api/qt/ulist.np/get",
+      "fixed_params": {
+        "fltt": "2",
+        "invt": "2"
+      },
+      "headers": {
+        "Referer": "https://quote.eastmoney.com/center/gridlist.html"
+      },
+      "probe_params": {
+        "secids": "1.000001",
+        "fields": "f12,f13,f14,f2,f3"
+      },
+      "validator": "em_ulist"
+    },
+    "fflow_kline": {
+      "critical": true,
+      "hosts": [
+        "https://push2.eastmoney.com",
+        "https://82.push2.eastmoney.com"
+      ],
+      "path": "/webguest/api/qt/stock/fflow/kline/get",
+      "fixed_params": {
+        "klt": "1"
+      },
+      "headers": {
+        "Referer": "https://quote.eastmoney.com/center/gridlist.html"
+      },
+      "probe_params": {
+        "secid": "1.600000",
+        "lmt": "2",
+        "fields1": "f1,f2,f3,f7",
+        "fields2": "f51,f52"
+      },
+      "validator": "em_fflow_kline"
+    },
+    "trends2": {
+      "critical": true,
+      "hosts": [
+        "https://push2.eastmoney.com",
+        "https://82.push2.eastmoney.com"
+      ],
+      "path": "/webguest/api/qt/stock/trends2/get",
+      "fixed_params": {},
+      "headers": {
+        "Referer": "https://quote.eastmoney.com/center/gridlist.html"
+      },
+      "probe_params": {
+        "secid": "1.600000",
+        "fields1": "f1,f2,f3",
+        "fields2": "f51,f52,f53"
+      },
+      "validator": "em_trends2"
+    },
+    "anotice": {
+      "critical": true,
+      "hosts": [
+        "https://np-anotice-stock.eastmoney.com"
+      ],
+      "path": "/api/security/ann",
+      "fixed_params": {
+        "sr": "-1",
+        "ann_type": "A",
+        "client_source": "web"
+      },
+      "headers": {
+        "Referer": "https://data.eastmoney.com/"
+      },
+      "probe_params": {
+        "page_size": "1",
+        "page_index": "1",
+        "stock_list": "000001"
+      },
+      "validator": "anotice_list"
+    },
+    "sentiment_limit_up": {
+      "critical": false,
+      "hosts": [
+        "https://push2ex.eastmoney.com"
+      ],
+      "path": "/getTopicZTPool",
+      "fixed_params": {
+        "dpt": "wz.ztzt",
+        "Pageindex": "0",
+        "sort": "fbt:asc"
+      },
+      "use_default_ut": true,
+      "ut": "7eea3edcaed734bea9cbfc24409ed989",
+      "headers": {
+        "Referer": "https://quote.eastmoney.com/"
+      },
+      "probe_params": {
+        "pagesize": "2"
+      },
+      "validator": "sentiment_pool"
+    },
+    "sentiment_broken": {
+      "critical": false,
+      "hosts": [
+        "https://push2ex.eastmoney.com"
+      ],
+      "path": "/getTopicZBPool",
+      "fixed_params": {
+        "dpt": "wz.ztzt",
+        "Pageindex": "0",
+        "sort": "fbt:asc"
+      },
+      "use_default_ut": true,
+      "ut": "7eea3edcaed734bea9cbfc24409ed989",
+      "headers": {
+        "Referer": "https://quote.eastmoney.com/"
+      },
+      "probe_params": {
+        "pagesize": "2"
+      },
+      "validator": "sentiment_pool"
+    },
+    "sentiment_limit_down": {
+      "critical": false,
+      "hosts": [
+        "https://push2ex.eastmoney.com"
+      ],
+      "path": "/getTopicDTPool",
+      "fixed_params": {
+        "dpt": "wz.ztzt",
+        "Pageindex": "0",
+        "sort": "fund:asc"
+      },
+      "use_default_ut": true,
+      "ut": "7eea3edcaed734bea9cbfc24409ed989",
+      "headers": {
+        "Referer": "https://quote.eastmoney.com/"
+      },
+      "probe_params": {
+        "pagesize": "2"
+      },
+      "validator": "sentiment_pool"
+    },
+    "fflow_daykline": {
+      "critical": false,
+      "hosts": [
+        "https://push2his.eastmoney.com",
+        "https://1.push2his.eastmoney.com",
+        "https://82.push2his.eastmoney.com"
+      ],
+      "path": "/api/qt/stock/fflow/daykline/get",
+      "fixed_params": {
+        "klt": "101"
+      },
+      "headers": {
+        "Referer": "https://quote.eastmoney.com/center/gridlist.html"
+      },
+      "probe_params": {
+        "secid": "0.000001",
+        "lmt": "3",
+        "fields1": "f1,f2,f3,f7",
+        "fields2": "f51,f52,f56"
+      },
+      "validator": "em_json_data_dict"
+    },
+    "theme_slist": {
+      "critical": false,
+      "hosts": [
+        "https://push2.eastmoney.com"
+      ],
+      "path": "/api/qt/stock/slist/get",
+      "fixed_params": {
+        "fields": "f12,f14,f3,f104"
+      },
+      "use_default_ut": true,
+      "headers": {
+        "Referer": "https://quote.eastmoney.com/"
+      },
+      "probe_params": {
+        "secid": "0.000001"
+      },
+      "validator": "em_json_data_dict"
+    }
+  }
+}

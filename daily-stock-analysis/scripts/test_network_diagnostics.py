@@ -49,7 +49,7 @@ class NetworkDiagnosticsTests(unittest.TestCase):
         self.assertEqual(fetch.call_args.args[0], screen.TENCENT_KLINE_URL)
 
     def test_fetch_kline_falls_back_to_sina_when_tencent_fails(self):
-        """腾讯与东财两档都不可用时，才落到新浪末档；三档主机都要被尝试过。
+        """腾讯与东财两档都不可用时，才落到新浪末档。
 
         2026-09-28 更新：链路改为 腾讯（主）→ 东财 push2his（备，前复权）→ 新浪（末档，不复权）。
         东财档同日复测已恢复，因此这里把东财主机也设为失败，才是在测"末档兜底"这件事本身。
@@ -73,8 +73,11 @@ class NetworkDiagnosticsTests(unittest.TestCase):
         self.assertEqual(tencent_hosts, set(screen.TENCENT_KLINE_URLS))
         eastmoney_hosts = {c.args[0] for c in fetch.call_args_list
                            if c.args[0] in screen.EM_KLINE_URLS}
-        self.assertEqual(eastmoney_hosts, set(screen.EM_KLINE_URLS),
-                         "东财档也必须被尝试过，否则不算'两档都不可用'")
+        self.assertEqual(len(eastmoney_hosts), 2)
+        eastmoney_calls = [c for c in fetch.call_args_list if c.args[0] in eastmoney_hosts]
+        self.assertEqual(len(eastmoney_calls), 2)
+        self.assertTrue(all(c.kwargs["max_routes"] == 1 and not c.kwargs.get("retries")
+                            for c in eastmoney_calls))
 
     def test_tencent_kline_circuit_opens_after_repeated_failures(self):
         """连续失败后熔断腾讯日 K：避免 WAF 拦截页把一轮 76 只放大成上百次请求。"""
@@ -213,7 +216,7 @@ class NetworkDiagnosticsTests(unittest.TestCase):
             if page == 3:
                 raise RuntimeError("page 3 unavailable")
             start = (page - 1) * 100
-            return {"data": {"total": 300, "diff": [{"f12": str(start + i)} for i in range(100)]}}
+            return {"data": {"total": 300, "diff": [{"f12": f"{start + i + 1:06d}", "f13": 1} for i in range(100)]}}
 
         fetch_json.side_effect = response_for
 
@@ -241,7 +244,7 @@ class NetworkDiagnosticsTests(unittest.TestCase):
             self.assertEqual(params["pz"], 100)
             page = params["pn"]
             start = (page - 1) * 100
-            return {"data": {"total": 200, "diff": [{"f12": str(start + i)} for i in range(100)]}}
+            return {"data": {"total": 200, "diff": [{"f12": f"{start + i + 1:06d}", "f13": 1} for i in range(100)]}}
 
         fetch_json.side_effect = response_for
 

@@ -28,6 +28,21 @@
 
 完整更新记录见 [`CHANGELOG.md`](CHANGELOG.md)。
 
+### 日 K 预览验证
+
+先盘后给少量样本补入已收盘的前复权日 K。将日期换成最近一个已收盘交易日。两个命令使用同一个验证状态目录，不与正在运行的正式看板共用目录或端口。隔离实例与正式实例应分时运行。
+
+```bash
+A_SHARE_STATE_DIR=/tmp/a-share-kline-state \
+  python3 daily-stock-analysis/scripts/realtime_engine.py --through 2026-12-11 600000 000001
+
+A_SHARE_STATE_DIR=/tmp/a-share-kline-state A_SHARE_REPORT_DIR=/tmp/a-share-kline-reports \
+  A_SHARE_SHADOW_DATA_DIR=/tmp/a-share-kline-shadow A_SHARE_KLINE_LOCAL_MODE=shadow \
+  python3 daily-stock-analysis/scripts/realtime_dashboard.py --no-browser --pilot-fast-track
+```
+
+在 `/api/data` 的 `meta.local_kline` 查看 `match`、`different_metrics_or_gate` 和 `different_bar`。`different_bar` 表示线上与本地快照不是同一根观察值，需另取同步样本。对账模式保持线上筛选结果。验收后可在隔离实例用 `A_SHARE_KLINE_LOCAL_MODE=prefer` 验证优先走本地，昨收口径、日期或报价新鲜度校验失败时自动走原有日 K 来源。
+
 ### 软件内更新提示
 
 工作台和实时看板顶部会显示本机版本，发现同渠道新版本时给出提示、更新内容和升级命令。**不自动下载、不自动替换、不重启**，也不会在交易时段弹窗打断操作。
@@ -231,6 +246,8 @@ python3 daily-stock-analysis/scripts/realtime_dashboard.py
 ```
 
 浏览器打开：<http://localhost:8765>
+
+看板和工作台按北京时间判断 A 股交易时段、显示交易相关时间、命名和归档报告。在美洲等其他时区也使用上面的启动命令，系统时区照常保留。旧版曾把美国当地时间当作交易所时间，导致开市时停刷、报告文件名落到美国当天。
 
 看板默认在交易时段自动刷新，启动时会预热日 K 缓存；行情不可用时会尽量保留最近一次完整结果。停止看板可以双击：
 

@@ -336,9 +336,20 @@ class ContextSource:
             parsed = parse_anomaly_payload(response.json(), code=code)
             return self._result(topic, code, parsed, source_url=response.url, data_date=as_of, status=ResultStatus.OK if parsed.get("items") else ResultStatus.EMPTY)
         if topic == "themes":
-            response = self.client.get(THEME_URL, params={"secid": symbol.secid, "fields": "f12,f14,f3,f104", "ut": "7eea3edcaed734bea9c7b7a7f85d5b38"}, headers={"Referer": "https://quote.eastmoney.com/"}, retries=1)
-            rows = parse_theme_payload(response.json(), code=code)
-            return self._result(topic, code, rows, source_url=response.url, data_date=as_of, status=ResultStatus.OK if rows else ResultStatus.EMPTY)
+            try:
+                response = self.client.get(THEME_URL, params={"secid": symbol.secid, "fields": "f12,f14,f3,f104", "ut": "bd1d9ddb04089700cf9c27f6f7426281"}, headers={"Referer": "https://quote.eastmoney.com/"}, retries=1)
+                rows = parse_theme_payload(response.json(), code=code)
+                return self._result(topic, code, rows, source_url=response.url, data_date=as_of, status=ResultStatus.OK if rows else ResultStatus.EMPTY)
+            except HTTPClientError as exc:
+                return self._result(
+                    topic,
+                    code,
+                    [],
+                    status=ResultStatus.UNAVAILABLE,
+                    source_url=THEME_URL,
+                    data_date=as_of,
+                    warnings=[f"东财概念列表接口不可用({exc.code})，已明确降级；行业共振仍沿用既有口径"],
+                )
         if topic == "news":
             inner = json.dumps({"uid": "", "keyword": code, "type": ["cmsArticleWebOld"], "client": "web", "clientType": "web", "clientVersion": "curr", "param": {"cmsArticleWebOld": {"searchScope": "default", "sort": "default", "pageIndex": 1, "pageSize": limit, "preTag": "", "postTag": ""}}}, separators=(",", ":"))
             response = self.client.get(NEWS_URL, params={"cb": "jQuery_news", "param": inner}, headers={"Referer": "https://so.eastmoney.com/"}, retries=1)

@@ -28,6 +28,7 @@ from pathlib import Path
 import network_path  # 多路径实测延迟择优（直连+候选代理端口），软件无关
 import tencent_kline  # 腾讯日 K 主机列表单一来源
 import dashboard_settings  # 看板参数配置（唯一写入入口，含白名单校验与版本号）
+import fast_track as fast_track_mod  # P2 只读快轨（10-15s，不改写正式状态机与资金基准）
 import runtime_paths  # 运行状态路径唯一来源（A_SHARE_STATE_DIR 可定向到临时目录）
 import state_commit  # 回合状态提交门：超时/失败的一轮不得提交运行状态
 import tls_context  # TLS 校验上下文唯一来源（默认校验证书）
@@ -205,7 +206,7 @@ SCRIPT_DIR = Path(__file__).resolve().parent
 PROJECT_ROOT = SCRIPT_DIR.parent.parent
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
-from tools.data_sources.calendar import TradingCalendarService  # noqa: E402
+from tools.data_sources.calendar import BEIJING, TradingCalendarService  # noqa: E402
 from tools.data_sources.background import build_market_background  # noqa: E402
 STATIC_DIR = SCRIPT_DIR / "realtime_static"
 # 两个入口共用的导航与运行状态条：工作台 handler 继承本模块的静态路由，
@@ -275,9 +276,15 @@ def _fetch_index_kline_dates() -> list:
         return []
 
 
+def market_time(moment: datetime | None = None) -> datetime:
+    """Use the exchange clock. Naive inputs represent Beijing wall time."""
+    moment = moment if moment is not None else datetime.now(BEIJING)
+    return moment.astimezone(BEIJING) if moment.tzinfo else moment.replace(tzinfo=BEIJING)
+
+
 def is_trading_day(now: datetime | None = None) -> bool:
     """当日是否 A 股交易日，且保留来源/确认状态供调度器使用。"""
-    now = now or datetime.now()
+    now = market_time(now)
     if now.weekday() >= 5:
         return False
     key = now.strftime("%Y-%m-%d")
@@ -320,7 +327,7 @@ def is_trading_day(now: datetime | None = None) -> bool:
 
 def _trading_day_pending(now: datetime | None = None) -> bool:
     """Whether today's positive result is not confirmed by an official/index source."""
-    now = now or datetime.now()
+    now = market_time(now)
     with _TRADING_DAY_LOCK:
         return (
             _TRADING_DAY_CACHE["date"] == now.strftime("%Y-%m-%d")
@@ -329,7 +336,7 @@ def _trading_day_pending(now: datetime | None = None) -> bool:
 
 
 def is_trading_hours() -> bool:
-    now = datetime.now()
+    now = market_time()
     if now.weekday() >= 5:
         return False
     if not is_trading_day(now) or _trading_day_pending(now):
@@ -455,7 +462,16 @@ class ScreeningScheduler:
             "auto_shutdown": True,
             "interval": 90,
             "top": 15,
+            "fast_track_enabled": False,
         }
+        self.fast_track = fast_track_mod.FastTrackRunner(
+            get_formal_result=lambda: self.latest_result,
+            get_holdings=self._load_holdings_safe,
+            get_manual_focus=self._get_manual_focus_codes,
+            get_fund_watchlist=self._get_fund_watchlist_codes,
+            is_enabled=lambda: bool(self.settings.get("fast_track_enabled", False)),
+            is_trading_hours_fn=is_trading_hours,
+        )
         # 持久配置（配置版本 + 负超单观察模式 + 运行参数）。文件缺失/损坏时
         # 回退严格默认值，并把错误暴露到状态接口，便于页面提示。
         self.config, self.config_error = dashboard_settings.load()
@@ -543,7 +559,7 @@ class ScreeningScheduler:
                 if prev and "error" not in prev and not prev_meta.get("market_data_degraded"):
                     self.preserve_snapshot = True
                     self.preserved_from = prev_meta.get("timestamp")
-                    self.last_run_time = datetime.now()
+                    self.last_run_time = market_time()
                     self.last_run_duration = 0.0
                     print("[dashboard] no working network path; preserving last snapshot", file=sys.stderr)
                     return True
@@ -560,7 +576,7 @@ class ScreeningScheduler:
             # round_commit，只有本轮确认成功后由这里统一提交；超时/失败一律 abort，
             # 旧线程此后 stage 的写入全部丢弃，不会覆盖正式状态。
             ctx: dict = {}
-            round_commit = state_commit.RoundCommit(f"dashboard-{time.strftime('%H%M%S')}")
+            round_commit = state_commit.RoundCommit(f"dashboard-{market_time():%H%M%S}")
 
             def _worker() -> None:
                 try:
@@ -598,7 +614,7 @@ class ScreeningScheduler:
                 if prev and "error" not in prev and not prev_meta.get("market_data_degraded"):
                     self.preserve_snapshot = True
                     self.preserved_from = prev_meta.get("timestamp")
-                    self.last_run_time = datetime.now()
+                    self.last_run_time = market_time()
                     self.last_run_duration = SCREENING_TIMEOUT if _th.is_alive() else (ctx.get("elapsed") or 0.0)
                     print("[dashboard] screening timed out / errored; preserving last snapshot", file=sys.stderr)
                     return True
@@ -648,8 +664,8 @@ class ScreeningScheduler:
                 # 本次降级(东财 fallback 或部分页失败) + 已有有效快照 + 非强制 → 保留，不覆盖
                 # 交易时段与盘后 alike：偶发降级时展示最近完整快照，避免池子被清空
                 if is_incomplete and prev_valid and not force:
-                    self.last_degraded_attempt = datetime.now()
-                    self.last_run_time = datetime.now()
+                    self.last_degraded_attempt = market_time()
+                    self.last_run_time = market_time()
                     self.last_run_duration = elapsed
                     self.preserve_snapshot = True
                     self.preserved_from = prev_meta.get("timestamp")
@@ -661,7 +677,7 @@ class ScreeningScheduler:
 
                 # 正常更新
                 self.latest_result = result
-                self.last_run_time = datetime.now()
+                self.last_run_time = market_time()
                 self.last_run_duration = elapsed
                 self.preserve_snapshot = bool((not now_trading) and is_incomplete)
                 if (not now_trading) and is_incomplete:
@@ -691,12 +707,12 @@ class ScreeningScheduler:
                     and prev_meta.get("market_fetch_complete") is not False
                 )
                 if prev_valid:
-                    self.last_run_time = datetime.now()
+                    self.last_run_time = market_time()
                     self.last_run_duration = elapsed
                     print(f"[dashboard] screening error, kept previous valid result: {result.get('error', '')[:200]}", file=sys.stderr)
                     return False
                 self.latest_result = result
-                self.last_run_time = datetime.now()
+                self.last_run_time = market_time()
                 self.last_run_duration = elapsed
                 print(f"[dashboard] screening error: {result.get('error', '')[:200]}", file=sys.stderr)
                 return False
@@ -705,7 +721,7 @@ class ScreeningScheduler:
             if _rc is not None:
                 _rc.abort()
             self.latest_result = {"error": f"{type(e).__name__}: {e}"}
-            self.last_run_time = datetime.now()
+            self.last_run_time = market_time()
             print(f"[dashboard] exception: {e}", file=sys.stderr)
             return False
         finally:
@@ -737,14 +753,44 @@ class ScreeningScheduler:
             self.is_prewarming = False
             self._prewarm_lock.release()
 
+    def _load_holdings_safe(self) -> list:
+        from tools.get_position import get_latest_decision_file, load_position_snapshot
+
+        try:
+            path = get_latest_decision_file()
+            if not path:
+                return []
+            positions = load_position_snapshot(path)["positions"]
+            return [holding for group in positions.values() for holding in group]
+        except (OSError, TypeError, ValueError, KeyError):
+            return []
+
+    def _get_fund_watchlist_codes(self) -> list:
+        import fund_watchlist
+
+        try:
+            return fund_watchlist.codes()
+        except (OSError, ValueError, RuntimeError):
+            return []
+
+    def _get_manual_focus_codes(self) -> list:
+        try:
+            from realtime_engine import get_sticky_debug
+            dbg = get_sticky_debug() or {}
+            return list(dbg.get("manual_focus") or [])
+        except Exception:
+            return []
+
     def start(self) -> None:
         thread = threading.Thread(target=self._loop, daemon=True)
         thread.start()
+        self.fast_track.start()
         threading.Thread(target=self._initial_run, daemon=True).start()
 
     def stop(self) -> None:
         """Stop the scheduler loop when its owning HTTP service exits."""
         self._stop_event.set()
+        self.fast_track.stop()
 
     def _initial_run(self) -> None:
         """At startup: prewarm if cache is cold, then run screening."""
@@ -767,7 +813,7 @@ class ScreeningScheduler:
 
     def _loop(self) -> None:
         while not self._stop_event.is_set():
-            now = datetime.now()
+            now = market_time()
             # Auto-shutdown at 15:15 on weekdays after final screening
             if (
                 self.settings.get("auto_shutdown", True)
@@ -891,7 +937,7 @@ class ScreeningScheduler:
                 return content + ("\n" + min5_table + "\n" if min5_table else "")
 
             MD_OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-            stamp = datetime.now().strftime("%Y%m%d_%H%M")
+            stamp = market_time().strftime("%Y%m%d_%H%M")
             md_path = MD_OUTPUT_DIR / f"A股筛选结果_{stamp}.md"
             md_path.write_text(_render(), encoding="utf-8")
             self.latest_md_path = str(md_path)
@@ -906,7 +952,7 @@ class ScreeningScheduler:
     def _archive_markdown(self) -> None:
         """Move today's timestamped MD files into a date subfolder at market close."""
         try:
-            today = datetime.now().strftime("%Y%m%d")
+            today = market_time().strftime("%Y%m%d")
             today_files = list(MD_OUTPUT_DIR.glob(f"A股筛选结果_{today}_????.md"))
             if not today_files:
                 return
@@ -1045,7 +1091,7 @@ class ScreeningScheduler:
                 "status": "undetermined",
                 "reason": "不在判定器的低吸表中或报告尚未落盘",
             }
-        meta["shadow_badge_updated_at"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        meta["shadow_badge_updated_at"] = market_time().strftime("%Y-%m-%d %H:%M:%S")
         meta["shadow_badge_source"] = f"detect_divergence_leader/{date_str}"
         return True
 
@@ -1071,8 +1117,9 @@ class ScreeningScheduler:
                 dur = self.last_run_duration or 0
                 wait = max(10.0, self.settings["interval"] - dur)
                 nxt = self.last_run_time + timedelta(seconds=wait + dur)
-                if nxt <= datetime.now():
-                    nxt = datetime.now() + timedelta(seconds=5)
+                now = market_time()
+                if nxt <= now:
+                    nxt = now + timedelta(seconds=5)
                 next_refresh_time = nxt.strftime("%Y-%m-%d %H:%M:%S")
             else:
                 next_refresh_time = "即将"
@@ -1106,7 +1153,7 @@ class ScreeningScheduler:
             "settings": dict(self.settings),
             "has_result": self.latest_result is not None and "error" not in (self.latest_result or {}),
             "md_path": self.latest_md_path,
-            "now": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "now": market_time().strftime("%Y-%m-%d %H:%M:%S"),
             "preserve_snapshot": self.preserve_snapshot,
             "preserved_from": self.preserved_from,
             "market_data_degraded": degraded,
@@ -1141,12 +1188,12 @@ class ScreeningScheduler:
 
 def _next_trading_open() -> datetime | None:
     """返回官方日历确认的下一个交易时段开始时间。"""
-    now = datetime.now()
+    now = market_time()
     try:
         result = _official_calendar().next_session(now)
         if result.status == "ok" and isinstance(result.data, dict) and result.data.get("start"):
             value = datetime.fromisoformat(str(result.data["start"]))
-            return value.replace(tzinfo=None)
+            return market_time(value)
     except Exception:
         pass
     # 不把工作日推断成已确认交易日；上层状态会保留“待确认”，让用户手动诊断。
@@ -1233,6 +1280,10 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
         if path == "/" or path == "/index.html":
             self._serve_static("index.html")
+        elif path == "/funds" or path.startswith("/funds/"):
+            from fund_dashboard import serve_funds
+
+            serve_funds(self, path[len("/funds"):], scheduler.fast_track.fund_snapshot)
         elif path == "/style.css":
             self._serve_static("style.css")
         elif path == "/app.js":
@@ -1243,6 +1294,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self._serve_shared_static("common.js")
         elif path == "/api/data":
             self._serve_json(scheduler.latest_result or {"error": "waiting for first screening..."})
+        elif path == "/api/fast-track":
+            self._serve_json(scheduler.fast_track.snapshot())
+        elif path == "/api/funds-watchlist":
+            import fund_watchlist
+
+            try:
+                self._serve_json({"codes": fund_watchlist.codes()})
+            except (OSError, ValueError, RuntimeError):
+                self._serve_json({"error": "资金自选暂不可读。"}, status=503)
         elif path == "/api/status":
             self._serve_json(scheduler.get_status())
         elif path == "/api/update":
@@ -1268,7 +1328,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         path = urlparse(self.path).path
 
-        if path == "/api/refresh":
+        if path == "/api/funds-watchlist":
+            import fund_watchlist
+
+            if self._reject_cross_origin():
+                return
+            try:
+                size = int(self.headers.get("Content-Length", 0))
+                if not 0 < size <= 256:
+                    raise ValueError("自选请求格式无效。")
+                data = json.loads(self.rfile.read(size))
+                if not isinstance(data, dict):
+                    raise ValueError("自选请求格式无效。")
+                codes = fund_watchlist.update(data.get("code"), data.get("selected"), fast_track_mod.FUNDS_WATCHLIST_LIMIT)
+            except ValueError as exc:
+                self._serve_json({"error": str(exc)}, status=400)
+            except (OSError, RuntimeError):
+                self._serve_json({"error": "资金自选暂无法保存。"}, status=503)
+            else:
+                self._serve_json({"codes": codes})
+        elif path == "/api/refresh":
             qs = parse_qs(urlparse(self.path).query)
             force = "force" in qs
             ok = scheduler.trigger_refresh(force=force)
@@ -1422,9 +1501,32 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
 
 def main() -> int:
+    # 直接执行本文件时，让工作台复用当前模块及调度器，避免再次导入后
+    # 产生第二份运行状态。两个启动入口都提供导航中的全部页面与 API。
+    sys.modules.setdefault("realtime_dashboard", sys.modules[__name__])
+    from web_workbench import WorkbenchHandler
+
     parser = argparse.ArgumentParser(description="A股实时筛选看板")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
+    parser.add_argument("--record-funds", action="store_true", help="录制资金行情到项目资金回放目录")
+    parser.add_argument("--pilot-fast-track", action="store_true", help="启用直连资金快轨")
+    parser.add_argument("--pilot-fast-track-test", action="store_true",
+                        help="试跑 15 分钟 15 秒/8 股，到期恢复 12 秒/6 股")
     args = parser.parse_args()
+    if args.pilot_fast_track or args.pilot_fast_track_test:
+        scheduler.fast_track.pilot = True
+        scheduler.settings["fast_track_enabled"] = True
+    if args.pilot_fast_track_test:
+        scheduler.fast_track._get_fund_watchlist = None
+        scheduler.fast_track._get_manual_focus = lambda: (
+            scheduler._get_fund_watchlist_codes() + scheduler._get_manual_focus_codes()
+        )
+        scheduler.fast_track.pilot_trial_until = time.monotonic() + 15 * 60
+    if args.record_funds:
+        from fund_market_replay import CAPTURE_DIR_ENV, DEFAULT_CAPTURE_DIR
+
+        if not os.environ.get(CAPTURE_DIR_ENV, "").strip():
+            os.environ[CAPTURE_DIR_ENV] = str(DEFAULT_CAPTURE_DIR)
 
     # Auto-kill any stale process occupying the port
     import subprocess
@@ -1440,7 +1542,7 @@ def main() -> int:
     except Exception:
         pass
 
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), DashboardHandler)
+    server = ThreadingHTTPServer(("127.0.0.1", PORT), WorkbenchHandler)
     _attach_server(server)
     try:
         scheduler.start()
