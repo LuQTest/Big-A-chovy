@@ -26,6 +26,7 @@ services:
       # These directories are intentionally local-only and are ignored by Git.
       - ./筛选结果:/app/筛选结果
       - ./决策记录:/app/决策记录
+      - ./资金回放:/app/资金回放
       - ./tools/shadow_data:/app/tools/shadow_data
       - dashboard_runtime:/app/runtime
     restart: unless-stopped

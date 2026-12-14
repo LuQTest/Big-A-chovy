@@ -782,6 +782,10 @@ class ScreeningScheduler:
             return []
 
     def start(self) -> None:
+        from fund_market_replay import CAPTURE_DIR_ENV, DEFAULT_CAPTURE_DIR
+
+        if not os.environ.get(CAPTURE_DIR_ENV, "").strip():
+            os.environ[CAPTURE_DIR_ENV] = str(DEFAULT_CAPTURE_DIR)
         thread = threading.Thread(target=self._loop, daemon=True)
         thread.start()
         self.fast_track.start()
@@ -1508,7 +1512,7 @@ def main() -> int:
 
     parser = argparse.ArgumentParser(description="A股实时筛选看板")
     parser.add_argument("--no-browser", action="store_true", help="不自动打开浏览器")
-    parser.add_argument("--record-funds", action="store_true", help="录制资金行情到项目资金回放目录")
+    parser.add_argument("--record-funds", action="store_true", help="兼容旧版参数，资金行情默认录制")
     parser.add_argument("--pilot-fast-track", action="store_true", help="启用直连资金快轨")
     parser.add_argument("--pilot-fast-track-test", action="store_true",
                         help="试跑 15 分钟 15 秒/8 股，到期恢复 12 秒/6 股")
