@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
 
+from sector_funds import compact, enrich
 from fund_flow_windows import _session_key
 from fund_market_replay import CAPTURE_DIR_ENV, DEFAULT_CAPTURE_DIR, build_replay
 
@@ -16,12 +17,13 @@ STATIC = {
     "/": ("index.html", "text/html"),
     "/index.html": ("index.html", "text/html"),
     "/style.css": ("style.css", "text/css"),
+    "/sectors.js": ("sectors.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
     "/vendor/echarts-6.1.0.min.js": ("vendor/echarts-6.1.0.min.js", "text/javascript"),
 }
 
 
-def recent_frames(path):
+def recent_frames(path, history=None):
     recent = deque(maxlen=12)
     last_complete = []
     with path.open(encoding="utf-8") as capture:
@@ -34,6 +36,8 @@ def recent_frames(path):
             recent.append(frame)
             if frame["complete"] and frame["quotes"]:
                 last_complete = list(recent)
+                if history is not None and frame.get("sectors"):
+                    history.append(compact(frame))
     if recent and (not last_complete or last_complete[-1] is not recent[-1]):
         last_complete.append(recent[-1])
     return last_complete
@@ -82,8 +86,11 @@ def make_routes(directory=None):
                 latest = max(folder.glob("[0-9]" * 8 + ".jsonl"), default=None)
                 current = f"{latest.name}:{latest.stat().st_mtime_ns}" if latest else "empty"
                 if revision != (folder, current):
-                    frames = recent_frames(latest) if latest else []
+                    history = deque(maxlen=45)
+                    frames = recent_frames(latest, history) if latest else []
                     replay = build_replay(frames, frame_limit=1)
+                    if frames and frames[-1].get("sectors") and replay["frames"][-1]["state"] == "complete":
+                        enrich(replay["frames"][-1]["data"], history)
                     payload = json.dumps({"revision": current, "replay": replay},
                                          ensure_ascii=False, separators=(",", ":")).encode()
                     revision = (folder, current)

@@ -15,7 +15,8 @@ from __future__ import annotations
 
 from collections import deque
 from datetime import datetime
-from functools import partial
+from functools import partial, lru_cache
+import json
 import math
 import threading
 import time
@@ -24,7 +25,7 @@ from zoneinfo import ZoneInfo
 
 import a_share_daily_screen as scr
 import eastmoney_registry as reg
-from fund_flow_windows import _session_key
+from fund_flow_windows import _session_key, calculate_windows
 from fund_market_replay import build_replay, quote
 
 TZ = ZoneInfo("Asia/Shanghai")
@@ -96,6 +97,69 @@ def collect_focus_codes(
                 _add(row.get("code"))
 
     return ordered
+
+
+@lru_cache(maxsize=1)
+def _rank_recent_funds(path, revision):
+    # Read only a few complete lines at the tail, even late in the session.
+    with path.open("rb") as src:
+        src.seek(max(0, revision[0] - 8 * 1024 * 1024))
+        if src.tell():
+            src.readline()
+        lines = src.read().split(b"\n")[:-1]
+    frames = [json.loads(line) for line in lines[-5:]]
+    if not frames or not frames[-1]["complete"]:
+        return None, (), {}
+    accepted = build_replay(frames, frame_limit=len(frames))["frames"]
+    latest = accepted[-1]
+    if latest["state"] != "complete":
+        return None, (), {}
+    data = latest["data"]
+    baselines = {}
+    for frame, snapshot in reversed(list(zip(frames, accepted))):
+        if frame["boards"] != frames[-1]["boards"]:
+            break
+        if snapshot["state"] != "complete":
+            continue
+        for row in snapshot["data"]["rows"]:
+            if 0 <= frame["received_at"] - row["at"] <= 90:
+                baselines.setdefault(row["key"], []).append((row["at"], row["main"]))
+    ranked = []
+    for row in data["rows"]:
+        window = row["windows"][180]
+        if window and window["net"] > 0:
+            ranked.append((-window["net"], row["code"]))
+    return data["asOf"], tuple(dict.fromkeys(code for _, code in sorted(ranked))), baselines
+
+
+def dynamic_focus_data(now):
+    from fund_dashboard import capture_directory
+
+    moment = (now or datetime.now(TZ)).astimezone(TZ)
+    path = capture_directory() / f"{moment:%Y%m%d}.jsonl"
+    try:
+        stat = path.stat()
+        at, codes, baselines = _rank_recent_funds(path, (stat.st_size, stat.st_mtime_ns))
+    except (OSError, ValueError, KeyError, TypeError):
+        return [], {}
+    if not at or not 0 <= moment.timestamp() - at <= 180 or _session_key(at) != _session_key(moment.timestamp()):
+        return [], {}
+    return list(codes[:FUNDS_FOCUS_LIMIT]), baselines
+
+
+def fill_slow_windows(row, baselines):
+    """Only enrich display windows. Fast history and formal signals stay untouched."""
+    missing = tuple(t for t in (180, 300) if row["windows"].get(t) is None)
+    if not missing or row["main"] is None:
+        return
+    at = row["at"]
+    samples = [(ts, net) for ts, net in reversed(baselines.get(row["key"], ())) if ts < at]
+    samples.append((at, row["main"]))
+    windows = calculate_windows(samples, as_of=at, max_age_seconds=0,
+                                tolerance_seconds=45, targets=missing)
+    for seconds, value in windows.items():
+        if value is not None:
+            row["windows"][seconds] = {**value, "baseline_source": "slow"}
 
 
 def fetch_fast_quotes(
@@ -393,16 +457,16 @@ class FastTrackRunner:
     def run_once(self, *, fetch_json_fn: Optional[Callable[..., Any]] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
         formal = self._get_formal_result()
         interval, max_codes = self._sampling_profile()
-        codes = collect_focus_codes(
-            formal,
-            holdings=self._get_holdings(),
-            manual_focus=self._get_manual_focus(),
-            max_codes=max_codes,
-        )
-        focus_codes = codes
         if self._get_fund_watchlist is not None:
+            focus_codes, baselines = dynamic_focus_data(now)
             watchlist = list(dict.fromkeys(self._get_fund_watchlist()))[:FUNDS_WATCHLIST_LIMIT]
             codes = list(dict.fromkeys([*focus_codes, *watchlist]))
+        else:
+            codes = collect_focus_codes(
+                formal, holdings=self._get_holdings(), manual_focus=self._get_manual_focus(),
+                max_codes=max_codes,
+            )
+            focus_codes = codes
         deadline = time.monotonic() + 5.0
         fetcher = fetch_json_fn
         if self.pilot and fetcher is None:
@@ -435,6 +499,8 @@ class FastTrackRunner:
             if latest["state"] == "complete":
                 for row in latest["data"]["rows"]:
                     row["observation"] = describe_fund_position(row)
+                    if self._get_fund_watchlist is not None:
+                        fill_slow_windows(row, baselines)
             self._prev_source_ts = next_ts
             self.latest_snapshot = snap
             self.last_error = err

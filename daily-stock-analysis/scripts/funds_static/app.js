@@ -39,7 +39,6 @@ let sortWindow = 180;
 let scenario = "normal";
 let selected = stocks[0].code;
 let replay = null;
-let replayIndex = 0;
 let displayedRows = [];
 let segmentsOpen = true;
 let detailChart = null;
@@ -47,7 +46,7 @@ let priceRange = [0, 100];
 let stockSearch = "";
 const liveAvailable = location.protocol === "http:";
 const focusAvailable = liveAvailable && location.pathname.startsWith("/funds/");
-let following = liveAvailable;
+const following = liveAvailable;
 let liveRevision = null;
 let liveError = false;
 let liveRequest = false;
@@ -62,6 +61,42 @@ const waiting = {sample: false, frames: [{receivedAt: null, state: "waiting", da
 if (following) replay = waiting;
 
 const byId = (id) => document.getElementById(id);
+const palette = byId("palette");
+const paletteKey = "funds.palette.v1";
+const defaults = {accent:"#146448", in:"#a72c46", out:"#176c50"};
+const colors = {...defaults};
+function applyColors(values) {
+  for (const name of Object.keys(defaults)) {
+    const color = /^#[0-9a-f]{6}$/i.test(values?.[name]) ? values[name] : defaults[name];
+    colors[name] = color;
+    palette.querySelector('[name="'+name+'"]').value = color;
+    document.documentElement.style.setProperty("--"+name, color);
+  }
+}
+try { applyColors(JSON.parse(localStorage.getItem(paletteKey))); }
+catch { applyColors(defaults); }
+function saveColors(values) {
+  applyColors(values);
+  try { localStorage.setItem(paletteKey, JSON.stringify(colors)); }
+  catch { palette.querySelector("p").textContent = "浏览器未允许保存，配色仅本次有效。"; }
+  render();
+}
+byId("palette-open").onclick = () => palette.showModal();
+palette.onchange = event => saveColors({...colors, [event.target.name]:event.target.value});
+byId("palette-reset").onclick = () => saveColors(defaults);
+
+const focusHelp = byId("focus-help");
+function positionFocusHelp() {
+  const anchor = byId("focus-rules").getBoundingClientRect();
+  focusHelp.style.left = Math.max(8, Math.min(anchor.left, innerWidth - focusHelp.offsetWidth - 8)) + "px";
+  focusHelp.style.top = Math.max(8, Math.min(anchor.bottom + 8, innerHeight - focusHelp.offsetHeight - 8)) + "px";
+}
+focusHelp.addEventListener("toggle", () => {
+  if (focusHelp.matches(":popover-open")) positionFocusHelp();
+});
+window.addEventListener("resize", () => {
+  if (focusHelp.matches(":popover-open")) positionFocusHelp();
+});
 const scopeButtons = [...document.querySelectorAll("[data-scope]")];
 const windowButtons = [...document.querySelectorAll("[data-window]")];
 const number = new Intl.NumberFormat("zh-CN");
@@ -73,8 +108,8 @@ const fundAmount = value => {
 };
 const signed = (n, decimals = 0) => n === null ? "—" : `${n > 0 ? "+" : ""}${decimals ? n.toFixed(decimals) : number.format(n)}`;
 const tone = (n) => n === null ? "missing" : n > 0 ? "in" : n < 0 ? "out" : "neutral";
-const currentFrame = () => replay?.frames[replayIndex];
-const followsFocus = () => following && scope !== "market";
+const currentFrame = () => replay?.frames[0];
+const followsFocus = () => following && (scope === "focus" || scope === "watchlist");
 const followsWatchlist = () => following && scope === "watchlist";
 const isStaleMarket = () => replay ? currentFrame().state !== "complete" : scope === "market" && scenario === "incomplete";
 const snapshotIndex = () => isStaleMarket() ? 17 : 20;
@@ -154,6 +189,17 @@ function selectStock(code) {
 }
 
 function render() {
+  const sectors = following && scope === "sector";
+  if (scope !== "focus" && focusHelp.matches(":popover-open")) focusHelp.hidePopover();
+  byId("focus-rules").hidden = !following || scope !== "focus";
+  byId("sector-filter").hidden = !sectors;
+  byId("sector-table").hidden = !sectors;
+  byId("stock-table").hidden = sectors;
+  byId("ranking-title").textContent = sectors ? "板块资金榜" : "资金流入榜";
+  byId("stock-search").placeholder = sectors ? "搜索板块或 BK 代码" : "搜索代码或名称";
+  document.querySelector('[data-scope="sector"]').hidden = !following;
+  if (sectors) return renderSectors();
+  if (byId("board-chart")) disposeDetailChart();
   const sorted = rowsForScope();
   const visibleWindows = WINDOWS.filter(seconds =>
     seconds >= 180 || sorted.some(stock => interval(stock, seconds) !== null));
@@ -170,14 +216,12 @@ function render() {
     if (right === null) return -1;
     return right - left || a.code.localeCompare(b.code);
   });
-  byId("ranking-title").closest(".panel-head").querySelector(".segmented").hidden = Boolean(replay) && !(following && focusAvailable);
+  byId("ranking-title").closest(".panel-head").querySelector(".segmented").hidden = Boolean(replay) && !following;
   for (const button of scopeButtons) {
     button.setAttribute("aria-pressed", String(button.dataset.scope === scope));
-    if (button.dataset.scope === "watchlist") button.hidden = !focusAvailable || !following;
+    if (["watchlist", "focus"].includes(button.dataset.scope)) button.hidden = !focusAvailable || !following;
   }
   byId("scenario-label").hidden = Boolean(replay);
-  byId("replay-step-label").hidden = !replay || following;
-  byId("follow-live").hidden = !liveAvailable || following;
   byId("fund-watchlist").hidden = !followsWatchlist();
   byId("price-range").hidden = followsWatchlist();
   byId("source-label").textContent = replay && !following ? (replay.sample ? "东财六股样本" : "东财慢轨回放") : "模拟行情";
@@ -243,8 +287,10 @@ function render() {
     const cells = visibleWindows.map(seconds => {
       const value = interval(stock, seconds);
       const span = replay && stock.windows[seconds]?.span_seconds;
+      const slow = stock.windows?.[seconds]?.baseline_source === "slow";
+      const hint = slow ? `<small class="slow-span">慢轨基准 · ${spanLabel(span)}</small>` : "";
       const width = value && barMax[seconds] ? Math.abs(value) / barMax[seconds] * 100 : 0;
-      return `<td class="money ${tone(value)}"${span ? ` title="实际跨度 ${spanLabel(span)}"` : ""}>${fundAmount(value)}${width ? `<span class="money-bar" aria-hidden="true" style="--bar-width:${width.toFixed(2)}%"></span>` : ""}</td>`;
+      return `<td class="money ${tone(value)}"${span ? ` title="实际跨度 ${spanLabel(span)}"` : ""}>${fundAmount(value)}${hint}${width ? `<span class="money-bar" aria-hidden="true" style="--bar-width:${width.toFixed(2)}%"></span>` : ""}</td>`;
     }).join("");
     return `<tr class="stock-row${isSelected ? " selected" : ""}">
       <td><div class="stock-cell">
@@ -262,7 +308,7 @@ function render() {
 function renderLiveStatus() {
   if (!following) return;
   const frame = currentFrame();
-  const lastQuote = frame.data?.asOf;
+  const lastQuote = scope === "sector" ? Math.max(0,...(frame.data?.sectors || []).map(b=>b.at)) : frame.data?.asOf;
   byId("source-label").textContent = liveError ? "本地连接中断"
     : followsFocus() ? (lastQuote ? "自动更新 · 快轨" : "重点跟踪")
     : !lastQuote ? "等待慢轨"
@@ -298,7 +344,6 @@ async function refreshLive() {
       if (revision !== liveRevision) {
         replay = incoming;
         liveRevision = revision;
-        replayIndex = 0;
         render();
       }
     }
@@ -352,7 +397,7 @@ function renderDetail(stock) {
   </div>
   <div class="evidence">
     <div class="detail-stat">距均价线<strong class="${tone(spread)}">${spread === null ? "—" : `${signed(spread, 2)}%`}</strong></div>
-    <div class="detail-stat">${sortLabel(detailWindow)}主力增量<strong class="${tone(net)}">${net === null ? "—" : `${fundAmount(net)} 万`}</strong>${span ? `<small>实际 ${spanLabel(span)}</small>` : ""}</div>
+    <div class="detail-stat">${sortLabel(detailWindow)}主力增量<strong class="${tone(net)}">${net === null ? "—" : `${fundAmount(net)} 万`}</strong>${span ? `<small>${stock.windows?.[detailWindow]?.baseline_source === "slow" ? "慢轨基准 · " : "实际 "}${spanLabel(span)}</small>` : ""}</div>
     <div class="detail-stat">观察状态<strong>${escapeHTML(observation.text)}</strong></div>
   </div>
   <div class="chart-section">
@@ -406,7 +451,7 @@ function drawDetailChart(element, points) {
     connectNulls: false, lineStyle: {color, type, width: field === "price" ? 2 : 1.4},
     itemStyle: {color},
     areaStyle: field === "price" ? {origin: "start", color: new window.echarts.graphic.LinearGradient(0, 0, 0, 1, [
-      {offset: 0, color: "#41856925"}, {offset: 1, color: "#41856900"},
+      {offset: 0, color: colors.accent+"25"}, {offset: 1, color: colors.accent+"00"},
     ])} : undefined,
     data: points.map(point => [point.at * 1000, point[field]]),
   });
@@ -442,12 +487,12 @@ function drawDetailChart(element, points) {
        splitLine: {lineStyle: {color: "#e0e9e4"}}},
     ],
     series: [
-      line("现价", "price", "#234a3e", "solid"),
+      line("现价", "price", colors.accent, "solid"),
       line("均价", "vwap", "#8a7055", "dashed"),
       {name: "主力净增量", type: "bar", xAxisIndex: 1, yAxisIndex: 1, barMaxWidth: 12,
        markLine: {silent: true, symbol: "none", label: {show: false}, lineStyle: {type: "solid", color: "#a4b7af"}, data: [{yAxis: 0}]},
        data: points.map(point => ({value: [point.at * 1000, point.net],
-                                   itemStyle: {color: point.net >= 0 ? "#bd5064" : "#418569",
+                                   itemStyle: {color: point.net >= 0 ? colors.in : colors.out,
                                                borderRadius: point.net >= 0 ? [2, 2, 0, 0] : [0, 0, 2, 2]}}))},
     ],
   });
@@ -458,13 +503,18 @@ function switchScope(nextScope, code) {
   if (scope === nextScope && !code) return;
   if (code) selected = code;
   if (scope !== nextScope) {
+    if (scope === "sector" || nextScope === "sector") {
+      stockSearch = byId("stock-search").value = "";
+      sectorView.member = null;
+      document.querySelector(".table-scroll").scrollTop = 0;
+      byId("detail").scrollTop = 0;
+    }
     scope = nextScope;
-    sortWindow = scope === "market" ? 180 : 60;
+    sortWindow = followsFocus() ? 60 : 180;
     preferShortSort = followsFocus();
     if (following) {
       liveRevision = null;
       replay = waiting;
-      replayIndex = 0;
     }
   }
   render();
@@ -518,48 +568,6 @@ byId("stock-search").addEventListener("input", event => {
   event.target.closest(".ranking").querySelector(".table-scroll").scrollTop = 0;
   render();
 });
-byId("replay-file").addEventListener("change", async event => {
-  const file = event.target.files[0];
-  if (!file) return;
-  const error = byId("replay-error");
-  try {
-    const data = JSON.parse(await file.text());
-    if (data?.format !== "a-share-fund-replay-v1" || !Array.isArray(data.frames) || !data.frames.length) {
-      throw new Error("invalid replay");
-    }
-    const options = data.frames.map((frame, i) =>
-      new Option(`${i + 1} · ${timeLabel(frame.receivedAt)}`, i));
-    following = false;
-    preferShortSort = false;
-    replay = data;
-    replayIndex = options.length - 1;
-    sortWindow = 180;
-    byId("replay-step").replaceChildren(...options);
-    byId("replay-step").value = String(replayIndex);
-    render();
-    error.hidden = true;
-  } catch {
-    error.textContent = "无法导入回放。请选择资金回放脚本导出的 JSON 文件。";
-    error.hidden = false;
-  } finally {
-    event.target.value = "";
-  }
-});
-byId("follow-live").addEventListener("click", () => {
-  following = true;
-  scope = "market";
-  sortWindow = 180;
-  liveRevision = null;
-  replay = waiting;
-  replayIndex = 0;
-  byId("replay-error").hidden = true;
-  render();
-  refreshLive();
-});
-byId("replay-step").addEventListener("change", event => {
-  replayIndex = Number(event.target.value);
-  render();
-});
 new ResizeObserver(() => detailChart?.resize()).observe(byId("detail"));
 
 function setWatchlist(codes) {
@@ -590,7 +598,7 @@ async function changeWatchlist(code) {
     setWatchlist(data.codes);
     byId("watchlist-form").reset();
     watchlistMessage(included ? `${code} 已加入资金自选。` : `${code} 已移出资金自选。`);
-    if (included && following) switchScope("watchlist", code);
+    if (included && following && scope !== "sector") switchScope("watchlist", code);
   } catch (error) {
     watchlistMessage(error.message || "资金自选暂无法保存。");
   } finally {
@@ -611,6 +619,7 @@ for (const region of ["detail", "watchlist-codes", "ranking-body"]) {
   });
 }
 render();
+if (following && location.hash === "#sectors") switchScope("sector");
 if (location.pathname.startsWith("/funds/")) document.querySelector(".old-link").href = "/";
 if (liveAvailable) {
   if (focusAvailable) {

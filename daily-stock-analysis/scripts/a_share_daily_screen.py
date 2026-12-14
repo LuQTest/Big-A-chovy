@@ -1355,7 +1355,7 @@ SECTOR_BOARD_MAX_PAGES = 20
 # 上游页大小上限是 100（pz=600 仍只回 100 行），所以只能靠固定排序键消除漂移；
 # f12（板块代码）实测两次取数 100/100 一致。
 SECTOR_BOARD_SORT_FIELD = "f12"
-SECTOR_BOARD_FIELDS = "f12,f14,f2,f3,f4,f8,f104,f105,f124"
+SECTOR_BOARD_FIELDS = "f12,f14,f2,f3,f4,f8,f104,f105,f124,f62,f66"
 # 板块列表的完整性状态（与 MARKET_FETCH_STATUS 同一用途，供报告与诊断读取）
 SECTOR_BOARDS_STATUS: Dict[str, Any] = {
     "complete": None, "provider_total": None, "expected_pages": 0,
@@ -1411,6 +1411,8 @@ def fetch_sector_indices() -> List[Dict[str, Any]]:
       「实收 N」而看不出是重复、漂移还是真丢。
     """
     rows_by_page: Dict[int, List[Dict[str, Any]]] = {}
+    SECTOR_BOARDS_STATUS["funds_complete"] = False
+    totals = {}
     total: Optional[int] = None
     try:
         rows_by_page[1], total = _fetch_sector_page(1)
@@ -1437,12 +1439,12 @@ def fetch_sector_indices() -> List[Dict[str, Any]]:
     failed_pages: List[int] = []
     for page in range(2, expected_pages + 1):
         try:
-            rows_by_page[page], _ = _fetch_sector_page(page)
+            rows_by_page[page], totals[page] = _fetch_sector_page(page)
         except Exception:
             failed_pages.append(page)
     for page in list(failed_pages):     # 失败页重试一次，与全市场分页同样处理
         try:
-            rows_by_page[page], _ = _fetch_sector_page(page)
+            rows_by_page[page], totals[page] = _fetch_sector_page(page)
             failed_pages.remove(page)
         except Exception:
             continue
@@ -1473,11 +1475,18 @@ def fetch_sector_indices() -> List[Dict[str, Any]]:
                 "turnover": b.get("f8"),
                 "up_count": b.get("f104"),
                 "down_count": b.get("f105"),
+                "main": b.get("f62"), "large": b.get("f66"), "at": b.get("f124"),
             })
 
     provider_total = int(total) if is_number(total) else None
     missing_rows = max(0, provider_total - len(all_boards)) if provider_total is not None else 0
     complete = (not failed_pages) and (provider_total is None or len(all_boards) >= provider_total)
+    SECTOR_BOARDS_STATUS["funds_complete"] = bool(
+        complete and provider_total and len(all_boards) == raw_rows == provider_total
+        and all(t == total for t in totals.values())
+        and all(len(rows) == min(SECTOR_BOARD_PAGE_SIZE, provider_total - (page - 1) * SECTOR_BOARD_PAGE_SIZE)
+                for page, rows in rows_by_page.items())
+    )
     SECTOR_BOARDS_STATUS.update({
         "complete": complete,
         "provider_total": provider_total,
@@ -6078,16 +6087,6 @@ def run_screening_core(
     fallback_snapshot = market_fetch_status.get("source") == "sina_fallback"
     stage_timings["market_pagination"] = round(time.time() - t_stage, 2)
     capture_dir = os.environ.get("A_SHARE_FUNDS_CAPTURE_DIR", "").strip()
-    if capture_dir:
-        from fund_market_replay import append_capture
-
-        try:
-            append_capture(
-                capture_dir, market, market_fetch_status, total,
-                normalize_boards(params.enabled_boards), board_of, time.time(),
-            )
-        except OSError as exc:
-            hooks.log_line(f"资金回放录制失败: {exc}")
     hooks.log_line(f"[计时] 行情分页: {stage_timings['market_pagination']:.1f}s  ({len(market)} 条)")
 
     t_stage = time.time()
@@ -6101,6 +6100,18 @@ def run_screening_core(
     stage_timings["indices_and_boards"] = round(time.time() - t_stage, 2)
     hooks.log_line(f"[计时] 指数板块: {stage_timings['indices_and_boards']:.1f}s")
 
+    if capture_dir:
+        from fund_market_replay import append_capture
+
+        from sector_funds import normalize
+        try:
+            append_capture(
+                capture_dir, market, market_fetch_status, total,
+                normalize_boards(params.enabled_boards), board_of, time.time(),
+                sectors=normalize(sector_boards, SECTOR_BOARDS_STATUS),
+            )
+        except OSError as exc:
+            hooks.log_line(f"资金回放录制失败: {exc}")
     boards_in_use = normalize_boards(params.enabled_boards)
     mode_list = ["all"] if modes == {"strict", "low", "watchlist"} else sorted(modes)
     prefetch = filter_prefetch(market, mode_list, boards=boards_in_use)
@@ -6428,6 +6439,20 @@ def run_screening_core(
         pass
     result["flow_detail"] = flow_detail
 
+    # Yesterday's retained watchlist is also evaluated below. Include its
+    # codes in the same announcement check before evaluating that state.
+    holding_codes = load_holding_codes()
+    wl_state_payload = load_watchlist_breakout_state()
+    prev_wl_items = prune_state_by_boards(
+        wl_state_payload.get("items") or {}, boards_in_use, holding_codes
+    )
+    raw_watchlist_codes = {str(row.get("code")) for row in raw_watchlist}
+    result["watchlist"] = raw_watchlist + [
+        {"code": code, "name": item.get("name") or code}
+        for code, item in prev_wl_items.items()
+        if code not in raw_watchlist_codes
+    ]
+
     # --- 公告风控查询与统一门槛处理 ---
     if not params.skip_announcements:
         t_ann_start = time.time()
@@ -6496,11 +6521,6 @@ def run_screening_core(
 
     # 观察池构建与突破状态机评估（在公告检查之后执行，接入真实风控）
     # 持仓代码只用于状态剔除时保留监控（取消交易板不等于停止监控已持仓）
-    holding_codes = load_holding_codes()
-    wl_state_payload = load_watchlist_breakout_state()
-    prev_wl_items = prune_state_by_boards(
-        wl_state_payload.get("items") or {}, boards_in_use, holding_codes
-    )
     is_today = (wl_state_payload.get("date") == ts.strftime("%Y-%m-%d"))
     if not is_today and prev_wl_items:
         # 跨日：保留昨日设定的触发价基准，重置日内确认计数为0

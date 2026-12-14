@@ -33,12 +33,13 @@ def quote(row):
         "name": str(row.get("f14") or identity[1]),
         "sector": str(row.get("f100") or ""),
         "at": number(row.get("f124")), "main": number(row.get("f62")),
+        "change": number(row.get("f3")),
         "price": price if price and price > 0 else None,
         "vwap": amount / (volume * 100) if amount and volume and amount > 0 and volume > 0 else None,
     }
 
 
-def append_capture(directory, market, status, total, boards, board_of, received_at):
+def append_capture(directory, market, status, total, boards, board_of, received_at, *, sectors=None):
     complete = (
         status.get("source") == "eastmoney_push2" and status.get("complete") is True
         and total == len(market) and total > 0
@@ -56,6 +57,8 @@ def append_capture(directory, market, status, total, boards, board_of, received_
         "received_at": received_at, "complete": complete, "total": total,
         "boards": list(boards), "quotes": quotes,
     }
+    if complete and sectors:
+        frame["sectors"] = sectors
     with (directory / f"{at:%Y%m%d}.jsonl").open("a", encoding="utf-8") as out:
         out.write(json.dumps(frame, ensure_ascii=False, allow_nan=False, separators=(",", ":")) + "\n")
 

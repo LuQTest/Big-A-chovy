@@ -600,6 +600,7 @@ class SnapshotApiTests(_IsolatedStateTestCase):
         self.assertTrue(payload["checking"])
         self.assertTrue(payload["local_version"])
 
+    @mock.patch.object(update_check, "_utc_now", new=lambda: T0 + timedelta(minutes=1))
     def test_snapshot_serves_the_cache_without_touching_the_network(self):
         update_check.check_for_update(
             local=version_info.parse_version("0.6.1"),
@@ -613,6 +614,7 @@ class SnapshotApiTests(_IsolatedStateTestCase):
         self.assertTrue(payload["update_available"])
         self.assertEqual(payload["latest_version"], "0.6.2")
 
+    @mock.patch.object(update_check, "_utc_now", new=lambda: T0 + timedelta(minutes=1))
     def test_payload_contract_has_the_fields_the_frontend_reads(self):
         update_check.check_for_update(
             local=version_info.parse_version("0.6.1"),

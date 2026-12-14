@@ -6,6 +6,7 @@
   <title>A 股资金看板</title>
   <link rel="stylesheet" href="style.css">
   <script src="vendor/echarts-6.1.0.min.js" defer></script>
+  <script src="sectors.js" defer></script>
   <script src="app.js" defer></script>
 </head>
 <body>
@@ -13,7 +14,7 @@
     <header class="page-heading">
       <h1>资金看板</h1>
       <div class="snapshot">
-        <span class="sample-label" id="source-label">模拟行情</span>
+        <span class="sample-label badge" id="source-label">模拟行情</span>
         <span>行情时间 <time id="snapshot-time">10:18:00</time> 北京时间</span>
         <label for="scenario" id="scenario-label">场景
           <select id="scenario">
@@ -22,23 +23,33 @@
             <option value="incomplete">全市场缺页</option>
           </select>
         </label>
-        <label class="replay-import">导入回放 <input type="file" id="replay-file" accept=".json,application/json"></label>
-        <button type="button" class="follow-button" id="follow-live" hidden>返回自动更新</button>
-        <label id="replay-step-label" hidden>回放轮次 <select id="replay-step"></select></label>
+        <button type="button" id="palette-open" class="follow-button" aria-haspopup="dialog">配色</button>
         <a class="old-link" href="http://127.0.0.1:8765/">旧版看板 <span aria-hidden="true">↗</span></a>
       </div>
     </header>
-    <p id="replay-error" class="notice" role="alert" hidden></p>
 
     <div class="workspace">
       <section class="ranking" aria-labelledby="ranking-title">
         <div class="panel-head">
           <div>
-            <h2 id="ranking-title">资金流入榜</h2>
+            <div class="rank-heading">
+              <h2 id="ranking-title">资金流入榜</h2>
+              <button type="button" id="focus-rules" popovertarget="focus-help" hidden>筛选规则</button>
+            </div>
             <p id="range-note"></p>
+            <aside id="focus-help" popover="auto" class="popover" aria-labelledby="focus-help-title">
+              <h3 class="popover-header" id="focus-help-title">重点跟踪 · 筛选规则</h3>
+              <div class="popover-body">
+                <p><strong>怎么选</strong>　在所选交易板内，按近 3 分钟主力净流入从高到低取前 8 只。只选正值，同额按股票代码升序。</p>
+                <p><strong>多久更新</strong>　约 90 秒重选一次，入选后每 15 秒跟踪。短时流出不会立即换股。</p>
+                <p><strong>为什么不足 8 只</strong>　缺基准或行情过期时不补位。价格和搜索会隐藏部分结果，排序只改变显示顺序。</p>
+                <p>持仓、手动焦点和观察池不占固定名额。自选独立保留。</p>
+              </div>
+            </aside>
           </div>
           <div class="segmented" role="group" aria-label="行情范围">
             <button type="button" data-scope="market" aria-pressed="true">全市场</button>
+            <button type="button" data-scope="sector" hidden>板块资金</button>
             <button type="button" data-scope="focus" aria-pressed="false">重点跟踪</button>
             <button type="button" data-scope="watchlist" aria-pressed="false" hidden>自选</button>
           </div>
@@ -56,14 +67,15 @@
               <button type="button" data-price-max="100" aria-pressed="true">≤100</button>
             </div>
           </div>
-          <input id="stock-search" type="search" placeholder="搜索代码或名称" aria-label="搜索代码或名称">
+          <label class="form-switch" id="sector-filter" hidden><input type="checkbox" class="form-check-input" role="switch" id="sector-matched" checked> 仅看有同业个股的板块</label>
+          <input class="form-control" id="stock-search" type="search" placeholder="搜索代码或名称" aria-label="搜索代码或名称">
         </div>
         <p id="price-error" class="notice" role="status" hidden>请输入有效区间，最低价不能高于最高价。</p>
         <div class="fund-watchlist" id="fund-watchlist" hidden>
           <form id="watchlist-form">
             <label for="watchlist-code">资金自选</label>
             <input id="watchlist-code" type="text" inputmode="numeric" maxlength="6" pattern="[0-9]{6}" placeholder="六位股票代码" required>
-            <button type="submit" class="follow-button">加入</button>
+            <button type="submit" class="btn btn-sm follow-button">加入</button>
           </form>
           <div id="watchlist-codes" class="watchlist-codes"></div>
         </div>
@@ -71,7 +83,8 @@
         <div id="data-notice" class="notice" role="status" hidden></div>
         <p class="scroll-hint">横向滑动查看其余资金窗口、均价距离和观察状态</p>
         <div class="table-scroll" tabindex="0" role="region" aria-label="资金排名数据">
-          <table>
+          <table id="sector-table" hidden></table>
+          <table id="stock-table">
             <thead>
               <tr class="group-head">
                 <th scope="col" rowspan="2">股票</th>
@@ -97,5 +110,15 @@
     </div>
     <p class="fine-print">资金异动和均价触达用于观察，正式资格以筛选状态为准。</p>
   </main>
+  <dialog id="palette" aria-labelledby="palette-title">
+    <form method="dialog">
+      <h2 id="palette-title">看板配色</h2>
+      <p>颜色会自动保存在当前浏览器。</p>
+      <label>主题色<input type="color" name="accent"></label>
+      <label>上涨 / 净流入<input type="color" name="in"></label>
+      <label>下跌 / 净流出<input type="color" name="out"></label>
+      <footer><button type="button" id="palette-reset">恢复默认</button><button>完成</button></footer>
+    </form>
+  </dialog>
 </body>
 </html>

@@ -22,9 +22,9 @@
 
 ## 版本标识
 
-- 当前正式版：[v0.7.2](https://github.com/LuQTest/Big-A-chovy/releases/tag/v0.7.2)，源码发布、容器镜像和文档对应同一最终提交。
-- Docker 镜像：`ghcr.io/luqtest/big-a-chovy:v0.7.2`，由 GitHub Actions 发布到 GitHub Container Registry；支持的架构以该次构建的清单为准。
-- `v0.7.1` 正式版及其镜像继续保留作为回退；更早的预览 Release 页面已清理，Git tag 历史不被补丁版发布移动或覆盖。
+- 当前正式版：[v0.7.3](https://github.com/LuQTest/Big-A-chovy/releases/tag/v0.7.3)，源码发布、容器镜像和文档对应同一最终提交。
+- Docker 镜像：`ghcr.io/luqtest/big-a-chovy:v0.7.3`，由 GitHub Actions 发布到 GitHub Container Registry；支持的架构以该次构建的清单为准。
+- `v0.7.2` 正式版及其镜像继续保留作为回退。
 
 完整更新记录见 [`CHANGELOG.md`](CHANGELOG.md)。
 
@@ -56,7 +56,7 @@ A_SHARE_STATE_DIR=/tmp/a-share-kline-state A_SHARE_REPORT_DIR=/tmp/a-share-kline
 
 ```bash
 python3 tools/validate_version.py                 # VERSION 与 CHANGELOG 顶部条目
-python3 tools/validate_version.py --tag v0.7.2    # 额外校验发布 tag 的基础版本与渠道
+python3 tools/validate_version.py --tag v0.7.3    # 额外校验发布 tag 的基础版本与渠道
 ```
 
 设计与边界见 [`docs/更新检查.md`](docs/更新检查.md)。

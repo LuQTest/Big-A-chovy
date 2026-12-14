@@ -34,6 +34,7 @@ def calculate_windows(
     as_of: float,
     max_age_seconds: float,
     tolerance_seconds: float,
+    targets: tuple[int, ...] = WINDOW_SECONDS,
 ) -> dict[int, dict[str, float] | None]:
     """Calculate windows for one stock and one source.
 
@@ -41,7 +42,7 @@ def calculate_windows(
     net inflow in yuan. Unavailable windows are None. Valid windows include
     their actual time span so the page can display approximation accurately.
     """
-    windows: dict[int, dict[str, float] | None] = dict.fromkeys(WINDOW_SECONDS)
+    windows: dict[int, dict[str, float] | None] = dict.fromkeys(targets)
     current_session = _session_key(as_of)
     if current_session is None:
         return windows
@@ -62,7 +63,7 @@ def calculate_windows(
     if latest_net is None or as_of - latest_at > max_age_seconds:
         return windows
 
-    for seconds in WINDOW_SECONDS:
+    for seconds in targets:
         target = latest_at - seconds
         tolerance = min(tolerance_seconds, seconds / 4)
         candidates = [

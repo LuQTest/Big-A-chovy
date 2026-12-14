@@ -97,7 +97,8 @@ class FocusFundFeedTests(unittest.TestCase):
         with patch.object(ft.time, "monotonic", return_value=100):
             self.assertEqual(self.runner._sampling_profile(), (12, 6))
 
-    def test_funds_quotas_are_independent_and_deduplicate_before_request(self):
+    @patch.object(ft, "dynamic_focus_data", return_value=([f"{i:06d}" for i in range(1, 9)], {}))
+    def test_funds_quotas_are_independent_and_deduplicate_before_request(self, dynamic):
         self.runner._get_fund_watchlist = lambda: [f"{i:06d}" for i in range(8, 25)]
         self.formal["capital_rank"] = [{"code": f"{i:06d}"} for i in range(1, 11)]
         with patch.object(ft, "fetch_fast_quotes", return_value=([], None)) as fetch:
@@ -110,7 +111,8 @@ class FocusFundFeedTests(unittest.TestCase):
         self.assertIn("000022", summary["requested_codes"])
         self.assertNotIn("000023", summary["requested_codes"])
 
-    def test_new_watchlist_stock_displays_when_batch_quote_clock_is_unchanged(self):
+    @patch.object(ft, "dynamic_focus_data", return_value=(["000001"], {}))
+    def test_new_watchlist_stock_displays_when_batch_quote_clock_is_unchanged(self, dynamic):
         watchlist = []
         self.runner._get_fund_watchlist = lambda: watchlist
         self.sample(0, 10000)
@@ -131,6 +133,64 @@ class FocusFundFeedTests(unittest.TestCase):
         self.assertEqual((added["code"], added["price"]), ("601628", 19))
         self.assertIsNone(added["windows"][30])
         self.assertIsNone(added["windows"][60])
+
+
+    def test_dynamic_rank_ignores_fixed_lists_and_preserves_watchlist(self):
+        import tempfile
+        from pathlib import Path
+        self.runner._get_fund_watchlist = lambda: ["000009", "600001"]
+        self.runner._get_holdings = self.runner._get_manual_focus = lambda: self.fail("fixed list read")
+        self.formal["watchlist"] = [{"code":"600002"}]
+        def frame(t, multiplier):
+            at = self.start.timestamp() + t
+            rows = [dict(code=f"{i:06d}", key=f"0.{i:06d}", at=at, price=10, vwap=10, main=(i-1)*multiplier)
+                    for i in range(1,10)]
+            return ft.json.dumps(dict(received_at=at, boards=["main"], total=len(rows), complete=True, quotes=rows))+"\n"
+        with tempfile.TemporaryDirectory() as tmp, patch("fund_dashboard.capture_directory",return_value=Path(tmp)):
+            path = Path(tmp)/"20261210.jsonl"
+            path.write_text(frame(-180,0)+frame(0,1))
+            with patch.object(ft,"fetch_fast_quotes",return_value=([],None)) as fetch:
+                self.runner.run_once(now=self.start)
+                self.assertEqual(fetch.call_args.args[0],[f"{i:06d}" for i in range(9,1,-1)]+["600001"])
+            self.assertEqual(ft.dynamic_focus_data(self.start+timedelta(seconds=181))[0],[])
+            path.write_text(frame(-180,0)+frame(0,-1))
+            self.assertEqual(ft.dynamic_focus_data(self.start)[0],[])
+            path.write_text(frame(0,1))
+            self.assertEqual(ft.dynamic_focus_data(self.start)[0],[])
+
+
+    def test_first_batch_slow_baseline_and_fast_takeover(self):
+        self.runner._get_fund_watchlist = lambda: ["000002"]
+        at = self.start.timestamp()
+        history = {k: [(at-180, 12000), (at-270, 1000)] for k in ("0.000001", "0.000002")}
+        with patch.object(ft, "dynamic_focus_data", return_value=(["000001"], history)):
+            for tick in range(21):
+                moment = self.start + timedelta(seconds=tick*15)
+                quotes = [dict(f12=c, f13=0, f2=10, f62=10000+tick, f124=moment.timestamp())
+                          for c in ("000001","000002")]
+                with patch.object(ft, "fetch_fast_quotes", return_value=(quotes, None)) as fetch:
+                    self.runner.run_once(now=moment)
+                    fetch.assert_called_once()
+                rows = self.runner.fund_snapshot(now=moment)["replay"]["frames"][0]["data"]["rows"]
+                self.assertEqual(len(rows), 2)
+                for row in rows:
+                    w = row["windows"]
+                    if tick == 0:
+                        self.assertIsNone(w[30])
+                        self.assertIsNone(w[60])
+                        self.assertEqual(w[180]["net"], -2000)
+                        self.assertEqual(w[300], dict(net=9000, span_seconds=270, baseline_source="slow"))
+                        self.assertEqual(len(row["history"]), 1)
+                    if tick == 12:
+                        self.assertEqual(w[180], dict(net=12, span_seconds=180))
+                    if tick == 20:
+                        self.assertEqual(w[300], dict(net=20, span_seconds=300))
+
+    def test_no_false_fallback(self):
+        t = self.start.timestamp()
+        row = dict(key="0.000001", at=t, main=0, windows={180:None,300:None})
+        ft.fill_slow_windows(row, {"1.000001":[(t-180,1)], "0.000001":[(t-230,9),(t-300,None)]})
+        self.assertEqual(row["windows"], {180:None,300:None})
 
 
 if __name__ == "__main__":
