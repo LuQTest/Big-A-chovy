@@ -6,7 +6,7 @@
 迟到交集、失效不复活、锁存过期。
 """
 import unittest
-from datetime import datetime
+from datetime import datetime, timedelta
 
 import a_share_daily_screen as screen
 from a_share_daily_screen import (
@@ -84,11 +84,19 @@ def at(hour, minute, second=0):
 
 
 def run(inter, pre, state, now, snap=None, risk=None, minute=None, mctx=None):
+    quote_ts = now.replace(tzinfo=screen.TZ).timestamp()
+    minute = {
+        code: {**row, "last_bar_at": (now - timedelta(seconds=row["age_seconds"])).isoformat()}
+        if row.get("last_bar_at") in {"10:00", "09:50"} else row
+        for code, row in (minute or {}).items()
+    }
     return evaluate_intersection_states(
-        inter, pre, state, now, CFG,
+        [{"timestamp": quote_ts, **row} for row in inter],
+        [{"timestamp": quote_ts, **row} for row in pre],
+        state, now, CFG,
         snapshot_id=snap or now.strftime("%H:%M:%S"),
         risk_map=risk if risk is not None else {"000001": "clean", "000002": "clean"},
-        minute_map=minute or {},
+        minute_map=minute,
         market_context=mctx or {"market_mode": "NORMAL", "breadth_pct": 58.0},
     )
 

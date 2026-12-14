@@ -129,5 +129,95 @@ class KlineCacheTtlTests(unittest.TestCase):
         self.assertEqual(engine._kline_cache, {})
 
 
+class KlineCacheTtlJitterTests(unittest.TestCase):
+    """2026-12-08：同批写入的日 K 条目在 30 分钟后同一轮集中过期（13:57 一轮 296 次未命中）。
+
+    按 code 的确定性抖动把有效 TTL 压到 [1800-600, 1800]，同批条目应在约 10 分钟内错开过期；
+    且任何条目都不得比原来的 30 分钟更晚过期（不放松新鲜度）。
+    """
+
+    def setUp(self):
+        engine._kline_cache = {}
+        engine._kline_cache_date = engine._today()
+        engine._kline_fetch_count = 0
+        engine._kline_cache_hit_count = 0
+        self._wait_patch = patch.object(engine._rate_limiter, "wait", lambda: None)
+        self._wait_patch.start()
+        self.addCleanup(self._wait_patch.stop)
+        self.addCleanup(self._reset_cache)
+
+    @staticmethod
+    def _reset_cache():
+        engine._kline_cache = {}
+        engine._kline_cache_date = ""
+
+    @staticmethod
+    def _codes(n=600):
+        return [f"{600000 + i:06d}" for i in range(n)]
+
+    def test_ttl_is_deterministic_and_within_window(self):
+        lo = engine.KLINE_CACHE_TTL - engine.KLINE_CACHE_TTL_JITTER
+        hi = engine.KLINE_CACHE_TTL
+        for code in self._codes(200):
+            ttl = engine._kline_ttl_for_code(code)
+            self.assertEqual(ttl, engine._kline_ttl_for_code(code))
+            self.assertGreaterEqual(ttl, lo)
+            self.assertLessEqual(ttl, hi, "抖动只能缩短，不得越过 30 分钟上限")
+
+    def test_ttl_stable_across_processes_with_different_hash_seeds(self):
+        import os
+        import subprocess
+        script = (
+            "import sys; sys.path.insert(0, %r); import realtime_engine as e;"
+            "print(e._kline_ttl_for_code('600519'), e._kline_ttl_for_code('000859'))"
+            % str(__import__("pathlib").Path(engine.__file__).resolve().parent)
+        )
+        outs = []
+        for seed in ("1", "2"):
+            env = dict(os.environ, PYTHONHASHSEED=seed)
+            outs.append(subprocess.run(
+                [sys.executable, "-c", script], env=env, capture_output=True, text=True, check=True
+            ).stdout.strip())
+        self.assertEqual(outs[0], outs[1])
+
+    def test_same_batch_does_not_expire_in_one_round(self):
+        """同批 fetched_at 的 600 只：按 90 秒一轮推进，单轮新过期的比例必须远小于整批。"""
+        base = 1_000_000.0
+        codes = self._codes(600)
+        for code in codes:
+            engine._kline_cache[code] = {"fetched_at": base, "data": RESULT}
+        ttls = {c: engine._kline_ttl_for_code(c) for c in codes}
+        # 按 90 秒（慢轨周期）分轮统计每轮新过期数
+        per_round = {}
+        for c in codes:
+            rnd = int(ttls[c] // 90)
+            per_round[rnd] = per_round.get(rnd, 0) + 1
+        self.assertGreaterEqual(len(per_round), 5, "应分布到多个 90 秒轮次")
+        self.assertLess(max(per_round.values()), len(codes) * 0.30, "单轮过期不应超过整批三成")
+        # 20 分钟时全部仍新鲜；30 分钟零 1 秒后全部过期
+        with patch.object(engine.time, "time", return_value=base + 1199):
+            self.assertTrue(all(engine._is_entry_fresh(engine._kline_cache[c], c) for c in codes))
+        with patch.object(engine.time, "time", return_value=base + engine.KLINE_CACHE_TTL + 1):
+            self.assertFalse(any(engine._is_entry_fresh(engine._kline_cache[c], c) for c in codes))
+
+    def test_expired_entry_is_refetched_by_cached_fetch(self):
+        code = "600519"
+        ttl = engine._kline_ttl_for_code(code)
+        engine._kline_cache[code] = {"fetched_at": time.time() - ttl - 5, "data": RESULT}
+        with patch.object(engine, "_original_fetch_kline", return_value=RESULT) as fetch:
+            engine._cached_fetch_kline(code)
+        fetch.assert_called_once()
+        self.assertEqual(engine._kline_fetch_count, 1)
+
+    def test_entry_within_its_ttl_is_hit(self):
+        code = "600519"
+        ttl = engine._kline_ttl_for_code(code)
+        engine._kline_cache[code] = {"fetched_at": time.time() - ttl + 30, "data": RESULT}
+        with patch.object(engine, "_original_fetch_kline", return_value=RESULT) as fetch:
+            got = engine._cached_fetch_kline(code)
+        fetch.assert_not_called()
+        self.assertEqual(got, RESULT)
+
+
 if __name__ == "__main__":
     unittest.main()

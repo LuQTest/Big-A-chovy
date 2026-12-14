@@ -22,11 +22,26 @@
 
 ## 版本标识
 
-- 当前正式版：[v0.7.2](https://github.com/LuQTest/Big-A-chovy/releases/tag/v0.7.2)，源码发布、容器镜像和文档对应同一最终提交。
-- Docker 镜像：`ghcr.io/luqtest/big-a-chovy:v0.7.2`，由 GitHub Actions 发布到 GitHub Container Registry；支持的架构以该次构建的清单为准。
-- `v0.7.1` 正式版及其镜像继续保留作为回退；更早的预览 Release 页面已清理，Git tag 历史不被补丁版发布移动或覆盖。
+- 当前正式版：[v0.7.3](https://github.com/LuQTest/Big-A-chovy/releases/tag/v0.7.3)，源码发布、容器镜像和文档对应同一最终提交。
+- Docker 镜像：`ghcr.io/luqtest/big-a-chovy:v0.7.3`，由 GitHub Actions 发布到 GitHub Container Registry；支持的架构以该次构建的清单为准。
+- `v0.7.2` 正式版及其镜像继续保留作为回退。
 
 完整更新记录见 [`CHANGELOG.md`](CHANGELOG.md)。
+
+### 日 K 预览验证
+
+先盘后给少量样本补入已收盘的前复权日 K。将日期换成最近一个已收盘交易日。两个命令使用同一个验证状态目录，不与正在运行的正式看板共用目录或端口。隔离实例与正式实例应分时运行。
+
+```bash
+A_SHARE_STATE_DIR=/tmp/a-share-kline-state \
+  python3 daily-stock-analysis/scripts/realtime_engine.py --through 2026-12-11 600000 000001
+
+A_SHARE_STATE_DIR=/tmp/a-share-kline-state A_SHARE_REPORT_DIR=/tmp/a-share-kline-reports \
+  A_SHARE_SHADOW_DATA_DIR=/tmp/a-share-kline-shadow A_SHARE_KLINE_LOCAL_MODE=shadow \
+  python3 daily-stock-analysis/scripts/realtime_dashboard.py --no-browser --pilot-fast-track
+```
+
+在 `/api/data` 的 `meta.local_kline` 查看 `match`、`different_metrics_or_gate` 和 `different_bar`。`different_bar` 表示线上与本地快照不是同一根观察值，需另取同步样本。对账模式保持线上筛选结果。验收后可在隔离实例用 `A_SHARE_KLINE_LOCAL_MODE=prefer` 验证优先走本地，昨收口径、日期或报价新鲜度校验失败时自动走原有日 K 来源。
 
 ### 软件内更新提示
 
@@ -41,7 +56,7 @@
 
 ```bash
 python3 tools/validate_version.py                 # VERSION 与 CHANGELOG 顶部条目
-python3 tools/validate_version.py --tag v0.7.2    # 额外校验发布 tag 的基础版本与渠道
+python3 tools/validate_version.py --tag v0.7.3    # 额外校验发布 tag 的基础版本与渠道
 ```
 
 设计与边界见 [`docs/更新检查.md`](docs/更新检查.md)。
@@ -231,6 +246,16 @@ python3 daily-stock-analysis/scripts/realtime_dashboard.py
 ```
 
 浏览器打开：<http://localhost:8765>
+
+资金看板地址为 <http://localhost:8765/funds/>。启动看板后，交易时段的资金快照默认保存在项目根目录的 `资金回放/`，用于计算各时间窗；该目录不上传 Git。刚启动时需要等待足够的快照，3 分钟和 5 分钟等时间窗才会显示。
+
+快轨默认关闭。如需让重点跟踪和自选按约 15 秒刷新，可使用下面的命令启动。快轨将最多 8 只重点股和 15 只自选合并查询，慢轨保持约 90 秒。
+
+```bash
+python3 daily-stock-analysis/scripts/realtime_dashboard.py --pilot-fast-track
+```
+
+看板和工作台按北京时间判断 A 股交易时段、显示交易相关时间、命名和归档报告。在美洲等其他时区也使用上面的启动命令，系统时区照常保留。旧版曾把美国当地时间当作交易所时间，导致开市时停刷、报告文件名落到美国当天。
 
 看板默认在交易时段自动刷新，启动时会预热日 K 缓存；行情不可用时会尽量保留最近一次完整结果。停止看板可以双击：
 

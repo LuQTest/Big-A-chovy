@@ -3,24 +3,73 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timedelta, timezone
+import json
 import math
+from pathlib import Path
 import time
 from typing import Any
 
 from .cache import JsonCache, coalesced_fetch, result_cache_value, result_from_cache
-from .contracts import Result, ResultStatus, result_empty, result_error, result_ok
+from .contracts import Result, ResultStatus, result_error
 from .http import HTTPClient, HTTPClientError
 from .symbols import validate_ymd
 
 
 SENTIMENT_SOURCE = "eastmoney_sentiment_pools"
 SENTIMENT_BASE = "https://push2ex.eastmoney.com"
-POOL_URLS = {
-    "limit_up": f"{SENTIMENT_BASE}/getTopicZTPool",
-    "broken": f"{SENTIMENT_BASE}/getTopicZBPool",
-    "limit_down": f"{SENTIMENT_BASE}/getTopicDTPool",
+_REGISTRY_JSON = Path(__file__).resolve().parents[2] / "daily-stock-analysis" / "scripts" / "eastmoney_endpoints.json"
+_DEFAULT_SENTIMENT_UT = "7eea3edcaed734bea9cbfc24409ed989"
+_POOL_REGISTRY_KEYS = {
+    "limit_up": "sentiment_limit_up",
+    "broken": "sentiment_broken",
+    "limit_down": "sentiment_limit_down",
 }
+
+
+def _load_sentiment_endpoint_contracts() -> tuple[dict[str, str], dict[str, dict[str, Any]], dict[str, dict[str, str]]]:
+    urls = {
+        "limit_up": f"{SENTIMENT_BASE}/getTopicZTPool",
+        "broken": f"{SENTIMENT_BASE}/getTopicZBPool",
+        "limit_down": f"{SENTIMENT_BASE}/getTopicDTPool",
+    }
+    params: dict[str, dict[str, Any]] = {
+        k: {"ut": _DEFAULT_SENTIMENT_UT, "dpt": "wz.ztzt", "Pageindex": "0",
+            "sort": "fund:asc" if k == "limit_down" else "fbt:asc"}
+        for k in urls
+    }
+    headers: dict[str, dict[str, str]] = {k: {"Referer": "https://quote.eastmoney.com/"} for k in urls}
+    try:
+        if _REGISTRY_JSON.exists():
+            reg = json.loads(_REGISTRY_JSON.read_text(encoding="utf-8"))
+            default_ut = str(reg.get("default_ut") or _DEFAULT_SENTIMENT_UT)
+            endpoints = reg.get("endpoints") or {}
+            for kind, reg_key in _POOL_REGISTRY_KEYS.items():
+                ep = endpoints.get(reg_key)
+                if not isinstance(ep, Mapping):
+                    continue
+                hosts = ep.get("hosts") or []
+                path = str(ep.get("path") or "")
+                if hosts and path:
+                    urls[kind] = f"{str(hosts[0]).rstrip('/')}{path}"
+                ep_params: dict[str, Any] = {}
+                if ep.get("use_default_ut"):
+                    ep_params["ut"] = str(ep.get("ut") or default_ut)
+                elif ep.get("ut"):
+                    ep_params["ut"] = str(ep["ut"])
+                for pk, pv in (ep.get("fixed_params") or {}).items():
+                    ep_params[str(pk)] = pv
+                if ep_params:
+                    params[kind] = ep_params
+                ep_headers = {str(hk): str(hv) for hk, hv in (ep.get("headers") or {}).items()}
+                if ep_headers:
+                    headers[kind] = ep_headers
+    except Exception:
+        pass
+    return urls, params, headers
+
+
+POOL_URLS, _POOL_FIXED_PARAMS, _POOL_HEADERS = _load_sentiment_endpoint_contracts()
 BEIJING = timezone(timedelta(hours=8))
 
 
@@ -91,31 +140,57 @@ def normalize_pool_row(row: Mapping[str, Any], *, pool_kind: str, data_date: str
     return output
 
 
-def _pool_list(payload: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+def _pool_list_and_meta(payload: Mapping[str, Any]) -> tuple[list[Mapping[str, Any]], dict[str, Any]]:
     if not isinstance(payload, Mapping):
         raise ValueError("情绪接口响应不是对象")
+    has_rc = "rc" in payload
+    if has_rc:
+        rc = payload.get("rc")
+        if rc not in (0, "0"):
+            raise ValueError(f"情绪接口业务错误(rc={rc})")
     data = payload.get("data")
+    # Only explicit rc == 0 (or "0") with data is None represents a legitimate empty pool.
+    if data is None and has_rc:
+        return [], {"total_count": 0, "truncated": False, "empty_pool": True}
     if isinstance(data, list):
-        return [item for item in data if isinstance(item, Mapping)]
+        rows = [item for item in data if isinstance(item, Mapping)]
+        return rows, {"total_count": len(rows), "truncated": False, "empty_pool": len(rows) == 0}
     if isinstance(data, Mapping):
+        tc_raw = data.get("tc")
+        tc = int(tc_raw) if isinstance(tc_raw, int) else None
         for key in ("pool", "diff", "list", "rows"):
             value = data.get(key)
             if isinstance(value, list):
-                return [item for item in value if isinstance(item, Mapping)]
-        # A valid response can explicitly contain an empty pool.
-        if any(key in data for key in ("pool", "diff", "list", "rows")):
-            return []
+                rows = [item for item in value if isinstance(item, Mapping)]
+                truncated = tc is not None and tc > len(rows)
+                return rows, {
+                    "total_count": tc if tc is not None else len(rows),
+                    "truncated": truncated,
+                    "empty_pool": len(rows) == 0 and not truncated,
+                }
+        # A valid response can explicitly contain an empty pool or tc=0.
+        if any(key in data for key in ("pool", "diff", "list", "rows")) or tc == 0:
+            return [], {"total_count": tc or 0, "truncated": False, "empty_pool": True}
     for key in ("pool", "diff", "list", "rows"):
         value = payload.get(key)
         if isinstance(value, list):
-            return [item for item in value if isinstance(item, Mapping)]
+            rows = [item for item in value if isinstance(item, Mapping)]
+            return rows, {"total_count": len(rows), "truncated": False, "empty_pool": len(rows) == 0}
     raise ValueError("情绪接口响应缺少涨跌停池字段")
 
 
-def parse_sentiment_pool_payload(payload: Mapping[str, Any], *, pool_kind: str, data_date: str | None = None) -> list[dict[str, Any]]:
+def parse_sentiment_pool_payload_with_meta(
+    payload: Mapping[str, Any], *, pool_kind: str, data_date: str | None = None
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     if pool_kind not in {"limit_up", "broken", "limit_down"}:
         raise ValueError(f"未知情绪池类型: {pool_kind}")
-    return [normalize_pool_row(row, pool_kind=pool_kind, data_date=data_date) for row in _pool_list(payload)]
+    raw_rows, meta = _pool_list_and_meta(payload)
+    return [normalize_pool_row(row, pool_kind=pool_kind, data_date=data_date) for row in raw_rows], meta
+
+
+def parse_sentiment_pool_payload(payload: Mapping[str, Any], *, pool_kind: str, data_date: str | None = None) -> list[dict[str, Any]]:
+    rows, _meta = parse_sentiment_pool_payload_with_meta(payload, pool_kind=pool_kind, data_date=data_date)
+    return rows
 
 
 def calculate_market_sentiment(rows: Sequence[Mapping[str, Any]], *, as_of: str | None = None, scope: str = "provided_rows", source: str = "calculated") -> dict[str, Any]:
@@ -195,7 +270,9 @@ class EastmoneySentimentSource:
             if restored is not None:
                 return restored
         pools: dict[str, list[dict[str, Any]]] = {}
+        pool_meta: dict[str, dict[str, Any]] = {}
         errors: list[str] = []
+        truncations: list[str] = []
         urls: dict[str, str] = {}
         for pool_kind, url in POOL_URLS.items():
             try:
@@ -204,10 +281,20 @@ class EastmoneySentimentSource:
                 timeout = self.request_timeout
                 if deadline is not None:
                     timeout = min(timeout, max(0.1, deadline - time.monotonic()))
-                response = self.client.get(url, params={"ut": "7eea3edcaed734bea9c7b7f85d5b38", "dpt": "wz.ztzt", "pageindex": "1", "pagesize": str(page_size), "sort": "fbt:asc", "date": data_date.replace("-", "")}, headers={"Referer": "https://quote.eastmoney.com/"}, timeout=timeout, retries=1)
+                req_params = {
+                    **_POOL_FIXED_PARAMS[pool_kind],
+                    "pagesize": str(page_size),
+                    "date": data_date.replace("-", ""),
+                }
+                req_headers = dict(_POOL_HEADERS.get(pool_kind, {"Referer": "https://quote.eastmoney.com/"}))
+                response = self.client.get(url, params=req_params, headers=req_headers, timeout=timeout, retries=1)
                 if deadline is not None and time.monotonic() >= deadline:
                     break
-                pools[pool_kind] = parse_sentiment_pool_payload(response.json(), pool_kind=pool_kind, data_date=data_date)
+                parsed_rows, meta = parse_sentiment_pool_payload_with_meta(response.json(), pool_kind=pool_kind, data_date=data_date)
+                pools[pool_kind] = parsed_rows
+                pool_meta[pool_kind] = meta
+                if meta.get("truncated"):
+                    truncations.append(f"{pool_kind}:truncated:{len(parsed_rows)}/{meta.get('total_count')}")
                 urls[pool_kind] = response.url
             except HTTPClientError as exc:
                 errors.append(f"{pool_kind}:{exc.code}")
@@ -223,8 +310,22 @@ class EastmoneySentimentSource:
         # A stock can appear in more than one source list; retain pool_kind in
         # the evidence rows but calculate distinct counts by code where useful.
         metrics = calculate_market_sentiment(combined, as_of=datetime.now(BEIJING).isoformat(timespec="seconds"), scope="eastmoney_pools", source=SENTIMENT_SOURCE)
-        data = {"pools": pools, "metrics": metrics, "pool_status": {kind: "ok" if kind in pools else "unavailable" for kind in POOL_URLS}}
-        status = ResultStatus.PARTIAL if errors else ResultStatus.OK
-        result = Result(status=status, data=data, source=SENTIMENT_SOURCE, source_url=SENTIMENT_BASE, data_date=data_date, as_of=metrics["as_of"], freshness="fresh", warnings=errors, cache={"hit": False}, request_count=self.client.request_count)
+        pool_status: dict[str, str] = {}
+        for kind in POOL_URLS:
+            if kind not in pools:
+                pool_status[kind] = "unavailable"
+            elif pool_meta.get(kind, {}).get("truncated"):
+                pool_status[kind] = "truncated"
+            else:
+                pool_status[kind] = "ok"
+        all_warnings = errors + truncations
+        data = {"pools": pools, "metrics": metrics, "pool_status": pool_status, "pool_meta": pool_meta}
+        if errors or truncations:
+            status = ResultStatus.PARTIAL
+        elif not combined and all(pool_meta.get(k, {}).get("empty_pool") for k in POOL_URLS):
+            status = ResultStatus.EMPTY
+        else:
+            status = ResultStatus.OK
+        result = Result(status=status, data=data, source=SENTIMENT_SOURCE, source_url=SENTIMENT_BASE, data_date=data_date, as_of=metrics["as_of"], freshness="fresh", warnings=all_warnings, cache={"hit": False}, request_count=self.client.request_count)
         self.cache.set(key, result_cache_value(result), ttl=self.cache_ttl, data_date=data_date)
         return result

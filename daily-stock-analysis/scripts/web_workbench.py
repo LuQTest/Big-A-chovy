@@ -192,7 +192,7 @@ class ScreenJob:
 
             modes = set(self.params.get("modes") or ["strict", "low", "watchlist"])
             ctx: dict = {}
-            round_commit = dash.state_commit.RoundCommit(f"workbench-{time.strftime('%H%M%S')}")
+            round_commit = dash.state_commit.RoundCommit(f"workbench-{dash.market_time():%H%M%S}")
 
             def _worker() -> None:
                 try:
@@ -299,7 +299,7 @@ class ScreenJob:
 
             self.md_text = _render()
             REPORTS_DIR.mkdir(parents=True, exist_ok=True)
-            stamp = datetime.now().strftime("%Y%m%d_%H%M")
+            stamp = dash.market_time().strftime("%Y%m%d_%H%M")
             path = REPORTS_DIR / f"A股筛选结果_{stamp}.md"
             path.write_text(self.md_text, encoding="utf-8")
             # 报告落盘后做只读影子判定回填徽标，并重写报告，保证页面与报告同口径。
@@ -454,7 +454,7 @@ def _tool_ticks(code: str, *, date: str | None = None, force: bool = False, max_
     global _TICK_SOURCE
     if not code:
         return {"error": "缺少 code 参数"}
-    if date and date != datetime.now().date().isoformat():
+    if date and date != dash.market_time().date().isoformat():
         return {
             "status": "unsupported",
             "source": "tencent_ticks",
@@ -701,7 +701,7 @@ class WorkbenchHandler(dash.DashboardHandler):
                         "path": str(p.relative_to(PROJECT_ROOT)),
                         "name": p.name,
                         "size": st.st_size,
-                        "mtime": datetime.fromtimestamp(st.st_mtime).strftime("%Y-%m-%d %H:%M:%S"),
+                        "mtime": datetime.fromtimestamp(st.st_mtime, dash.BEIJING).strftime("%Y-%m-%d %H:%M:%S"),
                     })
                 except OSError:
                     continue
@@ -727,7 +727,7 @@ class WorkbenchHandler(dash.DashboardHandler):
     def do_GET(self) -> None:  # noqa: D102
         parsed = urlparse(self.path)
         path = parsed.path
-        if path.startswith("/api/") and self._reject_cross_origin():
+        if (path.startswith("/api/") or path.startswith("/funds/api/")) and self._reject_cross_origin():
             return
         if path == "/workbench" or path == "/workbench.html":
             self._serve_workbench_static("index.html")

@@ -35,6 +35,7 @@ class NetworkPathTests(unittest.TestCase):
         np._independent_candidates_at = 0.0
         np._fail_streak.clear()
         np._cooldown_until.clear()
+        np._probe_backoff_until.clear()
 
     # ---------- 候选枚举 ----------
     def test_candidate_paths_always_includes_direct_first(self):
@@ -303,6 +304,49 @@ class NetworkPathTests(unittest.TestCase):
         ports = np.load_candidate_ports()
         self.assertTrue(ports, "项目自带的 proxy_ports.json 必须能解析出端口")
         self.assertTrue(all(isinstance(p, int) for p in ports))
+
+    # ---------- 探测失败路径退避 ----------
+    def test_probe_failed_candidate_is_skipped_during_backoff(self):
+        """主端点探测失败的候选路径（如未启动的 7897）在退避期内不再重探，退避到期后恢复探测。"""
+        candidates = [
+            ("直连", None),
+            ("代理127.0.0.1:7890", "http://127.0.0.1:7890"),
+            ("代理127.0.0.1:7897", "http://127.0.0.1:7897"),
+        ]
+        probed = []
+
+        def fake_probe_one(label, proxy, *, deadline=None):
+            probed.append(label)
+            if label.endswith(":7897"):
+                return None
+            return _path(label, proxy, 100.0)
+
+        clock = [10_000.0]
+        with patch.object(np, "candidate_paths", return_value=candidates), \
+             patch.object(np, "_probe_one", side_effect=fake_probe_one), \
+             patch.object(np.time, "time", side_effect=lambda: clock[0]):
+            first = np.probe_paths()
+            self.assertEqual(len(probed), 3)
+            self.assertEqual(len(first), 2)
+            probed.clear()
+            clock[0] += np.CACHE_TTL
+            second = np.probe_paths()
+            self.assertEqual(len(probed), 2, f"退避期内不应再探测失败路径: {probed}")
+            self.assertNotIn("代理127.0.0.1:7897", probed)
+            self.assertEqual(len(second), 2)
+            probed.clear()
+            clock[0] += np.PROBE_FAIL_BACKOFF_SEC
+            np.probe_paths()
+            self.assertIn("代理127.0.0.1:7897", probed, "退避到期后应重新探测该路径以发现恢复")
+
+    def test_all_candidates_in_probe_backoff_still_probes(self):
+        """全部候选都在探测退避中时照常全部探测，避免无路可走。"""
+        np._probe_backoff_until["直连"] = np.time.time() + 100
+        with patch.object(np, "candidate_paths", return_value=[("直连", None)]), \
+             patch.object(np, "_probe_one", side_effect=[_path("直连", None, 80.0)]):
+            paths = np.probe_paths()
+        self.assertEqual(len(paths), 1)
+        self.assertNotIn("直连", np._probe_backoff_until, "探测成功应清除退避")
 
 
 if __name__ == "__main__":

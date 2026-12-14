@@ -1,5 +1,12 @@
 # Third-party notices
 
+## Funds dashboard components
+
+The funds dashboard includes Bootstrap popover styling (MIT), Lucide icons
+(ISC and MIT for Feather-derived portions), and the Inter font (SIL Open Font
+License 1.1). Their copyright and license notices are included at the start of
+`daily-stock-analysis/scripts/funds_static/style.css`.
+
 ## simonlin1212/a-stock-data
 
 This workspace selectively follows the public-data endpoint descriptions and
