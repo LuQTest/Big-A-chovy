@@ -107,7 +107,7 @@ function renderSectorDetail(b,matches) {
     ${members.length>10?'<button class="btn btn-sm follow-button" data-expand>'+(state.expanded?"收起":"展开全部")+'</button>':""}</div>
     <p class="detail-sub">${matches.length ? "选定交易板内行业同名匹配 · "+members.filter(r=>sectorValue(r,period)!==null).length+" 只有数据 · 前三占正流入 "+concentration : "当前范围内无唯一同名匹配，未推测成分股。"}</p>
     <table class="board-data"><thead><tr><th>股票</th><th>现价</th><th>涨跌幅</th><th>${sectorPeriods.find(([k])=>k===period)[1]} ↓</th>${period?"<th>当天</th>":""}</tr></thead>
-    <tbody>${shown.map(r=>'<tr class="stock-row" data-member="'+escapeHTML(r.key)+'"><td>'+star(r)+'<button class="stock-button"><strong>'+escapeHTML(r.name)+'</strong><small>'+escapeHTML(r.code)+'</small></button></td><td>'+fixed(r.price)+'</td><td>'+sectorChange(r)+'</td>'+sectorCell(r,period,0)+(period?sectorCell(r,0,0):"")+'</tr>').join("")}</tbody></table>`;
+    <tbody>${shown.map(r=>'<tr class="stock-row" data-member="'+escapeHTML(r.key)+'"><td><div class="stock-cell">'+star(r)+'<div class="stock-identity"><button type="button" class="stock-button"><strong>'+escapeHTML(r.name)+'</strong></button><small>'+renderEastmoneyLink(r.code)+'</small></div></div></td><td>'+fixed(r.price)+'</td><td>'+sectorChange(r)+'</td>'+sectorCell(r,period,0)+(period?sectorCell(r,0,0):"")+'</tr>').join("")}</tbody></table>`;
   if(window.echarts) {
     detailChart=echarts.init(byId("board-chart"));
     detailChart.setOption({textStyle:{fontFamily:"Inter, PingFang SC, sans-serif"},animation:false,tooltip:{trigger:"axis"},grid:{left:4,right:10,top:15,bottom:5,containLabel:true},
@@ -120,7 +120,7 @@ function renderSectorDetail(b,matches) {
 document.addEventListener("click",event=>{
   if(scope!=="sector") return;
   const el=event.target.closest("[data-rank],[data-board],[data-member],[data-back],[data-expand]");
-  if(!el || event.target.closest("[data-watch-code]")) return;
+  if(!el || event.target.closest("[data-watch-code], a")) return;
   const d=el.dataset, s=sectorView, panel=byId("detail");
   let scroll=panel.scrollTop;
   if(d.rank!==undefined){

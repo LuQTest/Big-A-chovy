@@ -74,6 +74,14 @@ class FundMarketReplayTests(unittest.TestCase):
         self.assertEqual(degraded["quotes"], [])
         self.assertFalse(degraded["complete"])
 
+    def test_day_change_uses_provider_value_and_missing_stays_missing(self):
+        base = {"f12": "600001", "f13": 1, "f2": 11, "f5": 100, "f6": 105000}
+        for value, expected in ((2.35, 2.35), ("-1.20", -1.2), (0, 0), ("-", None), (None, None)):
+            with self.subTest(value=value):
+                row = quote({**base, "f3": value})
+                self.assertEqual(row["change"], expected)
+                self.assertEqual(row["vwap"], 10.5)
+
 
 if __name__ == "__main__":
     unittest.main()

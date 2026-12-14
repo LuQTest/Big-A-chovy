@@ -22,9 +22,9 @@
 
 ## 版本标识
 
-- 当前正式版：[v0.7.3](https://github.com/LuQTest/Big-A-chovy/releases/tag/v0.7.3)，源码发布、容器镜像和文档对应同一最终提交。
-- Docker 镜像：`ghcr.io/luqtest/big-a-chovy:v0.7.3`，由 GitHub Actions 发布到 GitHub Container Registry；支持的架构以该次构建的清单为准。
-- `v0.7.2` 正式版及其镜像继续保留作为回退。
+- 当前正式版：[v0.7.4](https://github.com/LuQTest/Big-A-chovy/releases/tag/v0.7.4)，源码发布、容器镜像和文档对应同一最终提交。
+- Docker 镜像：`ghcr.io/luqtest/big-a-chovy:v0.7.4`，由 GitHub Actions 发布到 GitHub Container Registry；支持的架构以该次构建的清单为准。
+- `v0.7.3` 正式版及其镜像继续保留作为回退。
 
 完整更新记录见 [`CHANGELOG.md`](CHANGELOG.md)。
 
@@ -56,7 +56,7 @@ A_SHARE_STATE_DIR=/tmp/a-share-kline-state A_SHARE_REPORT_DIR=/tmp/a-share-kline
 
 ```bash
 python3 tools/validate_version.py                 # VERSION 与 CHANGELOG 顶部条目
-python3 tools/validate_version.py --tag v0.7.3    # 额外校验发布 tag 的基础版本与渠道
+python3 tools/validate_version.py --tag v0.7.4    # 额外校验发布 tag 的基础版本与渠道
 ```
 
 设计与边界见 [`docs/更新检查.md`](docs/更新检查.md)。
@@ -249,7 +249,9 @@ python3 daily-stock-analysis/scripts/realtime_dashboard.py
 
 资金看板地址为 <http://localhost:8765/funds/>。启动看板后，交易时段的资金快照默认保存在项目根目录的 `资金回放/`，用于计算各时间窗；该目录不上传 Git。刚启动时需要等待足够的快照，3 分钟和 5 分钟等时间窗才会显示。
 
-快轨默认关闭。如需让重点跟踪和自选按约 15 秒刷新，可使用下面的命令启动。快轨将最多 8 只重点股和 15 只自选合并查询，慢轨保持约 90 秒。
+个股现价下方显示相对昨收的涨跌幅，点击股票代码或右侧「东财」可在新标签页查看对应个股。页面按红涨绿跌显示，也可通过「配色」调整。
+
+双击上面的 macOS 快捷启动脚本会自动开启快轨。若 8765 端口已有服务，脚本会提示并保留原服务。直接运行 Python 时快轨默认关闭，可使用下面的命令启用。快轨将最多 8 只重点股和 15 只自选合并查询，约 15 秒刷新；慢轨保持约 90 秒。
 
 ```bash
 python3 daily-stock-analysis/scripts/realtime_dashboard.py --pilot-fast-track

@@ -20,15 +20,21 @@ class FocusFundFeedTests(unittest.TestCase):
             is_trading_hours_fn=lambda: True,
         )
 
-    def sample(self, seconds, amount, *, source=None, error=None, price=12):
+    def sample(self, seconds, amount, *, source=None, error=None, price=12, change=None):
         moment = self.start + timedelta(seconds=seconds)
         at = self.start + timedelta(seconds=seconds if source is None else source)
-        rows = [{"f13": 0, "f12": "000001", "f2": price, "f62": amount, "f124": at.timestamp(),
+        rows = [{"f13": 0, "f12": "000001", "f2": price, "f3": change, "f62": amount, "f124": at.timestamp(),
                  "f5": 100, "f6": 120000}]
         with patch.object(ft, "fetch_fast_quotes", return_value=([] if error else rows, error)) as fetch:
             self.runner.run_once(now=moment)
             fetch.assert_called_once()
         return self.runner.fund_snapshot(now=moment)["replay"]["frames"][0]
+
+    def test_fast_track_preserves_each_quote_day_change(self):
+        for seconds, value in ((0, 2.35), (12, -1.2), (24, None)):
+            with self.subTest(value=value):
+                frame = self.sample(seconds, seconds * 10000, change=value)
+                self.assertEqual(frame["data"]["rows"][0]["change"], value)
 
     def test_two_short_windows_share_the_existing_batch(self):
         formal_before = copy.deepcopy(self.formal)
