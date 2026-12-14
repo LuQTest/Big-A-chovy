@@ -62,8 +62,9 @@ if (following) replay = waiting;
 
 const byId = (id) => document.getElementById(id);
 const palette = byId("palette");
-const paletteKey = "funds.palette.v1";
-const defaults = {accent:"#146448", in:"#a72c46", out:"#176c50"};
+const paletteKey = "funds.palette.v2";
+const legacyPaletteKey = "funds.palette.v1";
+const defaults = {accent:"#315fa7", in:"#a72c46", out:"#176c50"};
 const colors = {...defaults};
 function applyColors(values) {
   for (const name of Object.keys(defaults)) {
@@ -73,8 +74,17 @@ function applyColors(values) {
     document.documentElement.style.setProperty("--"+name, color);
   }
 }
-try { applyColors(JSON.parse(localStorage.getItem(paletteKey))); }
-catch { applyColors(defaults); }
+try {
+  const current = localStorage.getItem(paletteKey);
+  const saved = JSON.parse(current ?? localStorage.getItem(legacyPaletteKey));
+  if (current === null && saved && typeof saved.accent === "string" && saved.accent.toLowerCase() === "#146448") {
+    saved.accent = defaults.accent;
+  }
+  if (current === null && saved) {
+    try { localStorage.setItem(paletteKey, JSON.stringify(saved)); } catch {}
+  }
+  applyColors(saved);
+} catch { applyColors(defaults); }
 function saveColors(values) {
   applyColors(values);
   try { localStorage.setItem(paletteKey, JSON.stringify(colors)); }
@@ -108,6 +118,9 @@ const fundAmount = value => {
 };
 const signed = (n, decimals = 0) => n === null ? "—" : `${n > 0 ? "+" : ""}${decimals ? n.toFixed(decimals) : number.format(n)}`;
 const tone = (n) => n === null ? "missing" : n > 0 ? "in" : n < 0 ? "out" : "neutral";
+const stockChange = (stock) => Number.isFinite(stock?.change) ? stock.change : null;
+const changeText = (change) => change === null ? "—" : `${signed(change, 2)}%`;
+const priceLineColor = (change) => change > 0 ? colors.in : change < 0 ? colors.out : colors.accent;
 const currentFrame = () => replay?.frames[0];
 const followsFocus = () => following && (scope === "focus" || scope === "watchlist");
 const followsWatchlist = () => following && scope === "watchlist";
@@ -119,6 +132,20 @@ const clock = new Intl.DateTimeFormat("zh-CN", {timeZone: "Asia/Shanghai", hour:
 const timeLabel = (epoch) => clock.format(epoch * 1000);
 const dateLabel = new Intl.DateTimeFormat("zh-CN", {timeZone: "Asia/Shanghai", month: "numeric", day: "numeric"});
 const escapeHTML = (value) => String(value).replace(/[&<>"']/g, char => ({"&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;"})[char]);
+function eastmoneyStockUrl(code) {
+  const c = String(code == null ? "" : code).trim();
+  if (!/^\d{6}$/.test(c)) return "";
+  if (c.startsWith("60")) return `https://quote.eastmoney.com/sh${c}.html`;
+  if (c.startsWith("68")) return `https://quote.eastmoney.com/kcb/${c}.html`;
+  if (c.startsWith("00") || c.startsWith("30")) return `https://quote.eastmoney.com/sz${c}.html`;
+  return "";
+}
+function renderEastmoneyLink(code, label = code) {
+  const text = escapeHTML(label);
+  const url = eastmoneyStockUrl(code);
+  if (!url) return text;
+  return `<a class="eastmoney-link" href="${url}" target="_blank" rel="noopener noreferrer" title="在东方财富查看个股" aria-label="在东方财富查看个股 ${escapeHTML(code)}（新标签页）">${text} ↗</a>`;
+}
 const quoteFor = (stock) => replay ? stock : stock.history[snapshotIndex()];
 const spanLabel = (seconds) => `${Math.round(seconds)} 秒`;
 
@@ -284,6 +311,7 @@ function render() {
     const observation = observationFor(stock, stale);
     const quote = quoteFor(stock);
     const spread = distance(quote);
+    const change = stockChange(stock);
     const cells = visibleWindows.map(seconds => {
       const value = interval(stock, seconds);
       const span = replay && stock.windows[seconds]?.span_seconds;
@@ -295,8 +323,8 @@ function render() {
     return `<tr class="stock-row${isSelected ? " selected" : ""}">
       <td><div class="stock-cell">
       ${focusAvailable && following && !followsWatchlist() ? `<button type="button" class="stock-star" data-watch-code="${escapeHTML(stock.code)}" aria-label="${escapeHTML(stock.name)}自选" aria-pressed="${watched}" title="${watched ? "移出自选" : "加入自选"}">${watched ? "★" : "☆"}</button>` : ""}
-      <button type="button" class="stock-button" data-stock="${escapeHTML(key)}" aria-pressed="${isSelected}" aria-controls="detail"><strong>${escapeHTML(stock.name)}</strong>${stock.name === stock.code ? "" : `<small>${escapeHTML(stock.sector ? `${stock.code} · ${stock.sector}` : stock.code)}</small>`}</button></div></td>
-      <td class="numeric">${fixed(quote.price)}</td>${cells}
+      <div class="stock-identity"><button type="button" class="stock-button" data-stock="${escapeHTML(key)}" aria-label="${escapeHTML(stock.name)} ${escapeHTML(stock.code)}" aria-pressed="${isSelected}" aria-controls="detail"><strong>${escapeHTML(stock.name)}</strong></button><small>${replay ? renderEastmoneyLink(stock.code, stock.name === stock.code && eastmoneyStockUrl(stock.code) ? "东财" : stock.code) : escapeHTML(stock.code)}${stock.sector ? ` · ${escapeHTML(stock.sector)}` : ""}</small></div></div></td>
+      <td class="numeric"><span class="quote-price ${tone(change)}">${fixed(quote.price)}</span><small class="quote-change ${tone(change)}">${changeText(change)}</small></td>${cells}
       <td class="numeric ${tone(spread)}">${spread === null ? "—" : `${signed(spread, 2)}%`}</td>
       <td><span class="row-status ${observation.tone || "plain"}"${observation.title ? ` title="${observation.title}"` : ""}>${escapeHTML(observation.text)}</span></td></tr>`;
   }).join("") || (followsWatchlist() || !replay || frame.data
@@ -371,13 +399,16 @@ function renderDetail(stock) {
   }
   if (stock.awaitingQuote) {
     disposeDetailChart();
-    detail.innerHTML = `<h2 id="detail-title">${escapeHTML(stock.code)}</h2><p class="quiet">${observationFor(stock, false).text}</p>`;
+    const link = eastmoneyStockUrl(stock.code) ? renderEastmoneyLink(stock.code, "东财") : "";
+    detail.innerHTML = `<div class="detail-name"><h2 id="detail-title">${escapeHTML(stock.code)}</h2>${link}</div><p class="quiet">${observationFor(stock, false).text}</p>`;
     return;
   }
   const stale = isStaleMarket();
   const observation = observationFor(stock, stale);
   const quote = quoteFor(stock);
   const spread = distance(quote);
+  const change = stockChange(stock);
+  const lineColor = priceLineColor(change);
   const detailWindow = sortWindow;
   const net = interval(stock, detailWindow);
   const span = replay && stock.windows[detailWindow]?.span_seconds;
@@ -388,12 +419,13 @@ function renderDetail(stock) {
   const chartHelp = stale ? "当前保留上一轮完整行情。"
     : followsFocus() && observation.title ? `${observation.title}，主力净增量 ${fundAmount(stock.observation.net / 10000)} 万元。`
     : replay?.sample ? "这份六股样本只记录价格和资金，均价留空。"
-    : "移动鼠标可同时查看现价、均价和该段的资金增量。资金柱按相邻快照计算。";
+    : "现价线颜色表示当天相对昨收的涨跌。移动鼠标可查看现价、均价和该段资金增量。";
   detail.innerHTML = `<div class="detail-heading">
     <div><div class="detail-name"><h2 id="detail-title">${escapeHTML(stock.name)}</h2>
-    ${focusAvailable && following ? `<button class="stock-star" type="button" data-watch-code="${escapeHTML(stock.code)}" aria-pressed="${watched}" aria-label="资金自选" title="${watched ? "移出资金自选" : "加入资金自选"}">${watched ? "★" : "☆"}</button>` : ""}</div>
+    ${focusAvailable && following ? `<button class="stock-star" type="button" data-watch-code="${escapeHTML(stock.code)}" aria-pressed="${watched}" aria-label="资金自选" title="${watched ? "移出资金自选" : "加入资金自选"}">${watched ? "★" : "☆"}</button>` : ""}
+    ${replay && eastmoneyStockUrl(stock.code) ? renderEastmoneyLink(stock.code, "东财") : ""}</div>
     <p class="detail-sub">${escapeHTML(stock.code)}${stock.sector ? ` · ${escapeHTML(stock.sector)}` : ""}${replay ? ` · ${timeLabel(stock.at)}` : ""}</p></div>
-    <div class="detail-price">${fixed(quote.price)}<small>均价 ${fixed(quote.vwap)}</small></div>
+    <div class="detail-price"><span class="${tone(change)}">${fixed(quote.price)}</span><small>涨跌幅 <span class="${tone(change)}">${changeText(change)}</span></small><small>均价 ${fixed(quote.vwap)}</small></div>
   </div>
   <div class="evidence">
     <div class="detail-stat">距均价线<strong class="${tone(spread)}">${spread === null ? "—" : `${signed(spread, 2)}%`}</strong></div>
@@ -401,7 +433,7 @@ function renderDetail(stock) {
     <div class="detail-stat">观察状态<strong>${escapeHTML(observation.text)}</strong></div>
   </div>
   <div class="chart-section">
-    <div class="chart-title"><h3>近 10 分钟价格与资金 <span class="chart-help"><button type="button" aria-label="图表说明" aria-describedby="chart-help-text">?</button><span id="chart-help-text" role="tooltip">${escapeHTML(chartHelp)}</span></span></h3><div class="chart-key"><span><i></i>现价</span><span><i class="vwap-key"></i>均价</span></div></div>
+    <div class="chart-title"><h3>近 10 分钟价格与资金 <span class="chart-help"><button type="button" aria-label="图表说明" aria-describedby="chart-help-text">?</button><span id="chart-help-text" role="tooltip">${escapeHTML(chartHelp)}</span></span></h3><div class="chart-key"><span><i style="border-color:${lineColor}"></i>现价</span><span><i class="vwap-key"></i>均价</span></div></div>
     ${stale && !replay ? '<p class="quiet">本轮数据不完整，趋势图待下一份完整行情。</p>' : '<div class="funds-chart" aria-label="现价、均价及分段主力资金图，同行数据也可在下方表格查看" role="img"></div>'}
   </div>
   ${stale && !replay ? "" : `<details${segmentsOpen ? " open" : ""}><summary>查看最近分段数据</summary>
@@ -413,7 +445,7 @@ function renderDetail(stock) {
   </details>`}`;
   const chartSlot = detail.querySelector(".funds-chart");
   if (chartSlot && chartNode) chartSlot.replaceWith(chartNode);
-  if (chartSlot) drawDetailChart(chartNode || chartSlot, points);
+  if (chartSlot) drawDetailChart(chartNode || chartSlot, points, lineColor);
   else disposeDetailChart();
 }
 
@@ -430,7 +462,7 @@ function disposeDetailChart() {
   detailChart = null;
 }
 
-function drawDetailChart(element, points) {
+function drawDetailChart(element, points, priceColor) {
   if (!points.length || !window.echarts) {
     element.textContent = points.length ? "图表暂不可用，可查看下方分段数据。" : "暂无可绘制的数据。";
     return;
@@ -451,7 +483,7 @@ function drawDetailChart(element, points) {
     connectNulls: false, lineStyle: {color, type, width: field === "price" ? 2 : 1.4},
     itemStyle: {color},
     areaStyle: field === "price" ? {origin: "start", color: new window.echarts.graphic.LinearGradient(0, 0, 0, 1, [
-      {offset: 0, color: colors.accent+"25"}, {offset: 1, color: colors.accent+"00"},
+      {offset: 0, color: color+"25"}, {offset: 1, color: color+"00"},
     ])} : undefined,
     data: points.map(point => [point.at * 1000, point[field]]),
   });
@@ -487,7 +519,7 @@ function drawDetailChart(element, points) {
        splitLine: {lineStyle: {color: "#e0e9e4"}}},
     ],
     series: [
-      line("现价", "price", colors.accent, "solid"),
+      line("现价", "price", priceColor, "solid"),
       line("均价", "vwap", "#8a7055", "dashed"),
       {name: "主力净增量", type: "bar", xAxisIndex: 1, yAxisIndex: 1, barMaxWidth: 12,
        markLine: {silent: true, symbol: "none", label: {show: false}, lineStyle: {type: "solid", color: "#a4b7af"}, data: [{yAxis: 0}]},
