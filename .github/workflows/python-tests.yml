@@ -17,6 +17,7 @@ jobs:
       A_SHARE_STATE_DIR: .ci-state
       A_SHARE_REPORT_DIR: .ci-reports
       A_SHARE_SHADOW_DATA_DIR: .ci-shadow
+      A_SHARE_FUNDS_CAPTURE_DIR: .ci-capture
       PYTHONUTF8: '1'
       PYTHONPATH: daily-stock-analysis/scripts:tools
     steps:
@@ -40,6 +41,10 @@ jobs:
       - name: Run isolated full regression
         run: python -m unittest discover -s daily-stock-analysis/scripts -p 'test_*.py'
 
+      - name: Run radar regression
+        working-directory: daily-stock-analysis/scripts/funds_v2
+        run: python -m unittest discover -s .
+
   windows-shadow:
     name: Windows native shadow-lock acceptance
     runs-on: windows-latest
@@ -47,6 +52,7 @@ jobs:
       A_SHARE_STATE_DIR: .ci-state
       A_SHARE_REPORT_DIR: .ci-reports
       A_SHARE_SHADOW_DATA_DIR: .ci-shadow
+      A_SHARE_FUNDS_CAPTURE_DIR: .ci-capture
       PYTHONUTF8: '1'
       PYTHONPATH: daily-stock-analysis/scripts;tools
     steps:
@@ -73,6 +79,7 @@ jobs:
       A_SHARE_STATE_DIR: .ci-state
       A_SHARE_REPORT_DIR: .ci-reports
       A_SHARE_SHADOW_DATA_DIR: .ci-shadow
+      A_SHARE_FUNDS_CAPTURE_DIR: .ci-capture
       PYTHONUTF8: '1'
       PYTHONPATH: daily-stock-analysis/scripts;tools
     steps:

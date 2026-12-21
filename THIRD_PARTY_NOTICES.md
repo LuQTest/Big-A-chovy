@@ -201,3 +201,9 @@ Apache License
 ```
 
 No upstream `NOTICE` file was present in the fixed reference checkout.
+
+## 本机资金工作台 v2
+
+Vue、Pinia、Vue Router、Naive UI、Lucide 和相关前端依赖的授权文本见 [构建许可清单](daily-stock-analysis/scripts/funds_v2/frontend/dist/.vite/license.md) 和 [vendor](daily-stock-analysis/scripts/funds_v2/frontend/dist/vendor)。Apache ECharts 另附 LICENSE 和 NOTICE。
+
+[eltdx](https://github.com/electkismet/eltdx/blob/main/LICENSE) 由使用者单独安装，仓库不包含其软件包或行情数据。其非商业研究许可独立适用。

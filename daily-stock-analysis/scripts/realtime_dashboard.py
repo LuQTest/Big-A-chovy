@@ -1344,7 +1344,12 @@ class DashboardHandler(BaseHTTPRequestHandler):
                 data = json.loads(self.rfile.read(size))
                 if not isinstance(data, dict):
                     raise ValueError("自选请求格式无效。")
-                codes = fund_watchlist.update(data.get("code"), data.get("selected"), fast_track_mod.FUNDS_WATCHLIST_LIMIT)
+                if "clear" in data:
+                    if len(data) != 1 or data["clear"] is not True:
+                        raise ValueError("自选请求格式无效。")
+                    codes = fund_watchlist.clear()
+                else:
+                    codes = fund_watchlist.update(data.get("code"), data.get("selected"), fast_track_mod.FUNDS_WATCHLIST_LIMIT)
             except ValueError as exc:
                 self._serve_json({"error": str(exc)}, status=400)
             except (OSError, RuntimeError):

@@ -40,3 +40,6 @@ daily-stock-analysis/dashboard.log
 
 **/__pycache__
 **/*.py[cod]
+
+daily-stock-analysis/scripts/.funds-v2/
+**/node_modules/

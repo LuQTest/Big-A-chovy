@@ -604,6 +604,7 @@ new ResizeObserver(() => detailChart?.resize()).observe(byId("detail"));
 
 function setWatchlist(codes) {
   watchlistCodes = new Set(codes);
+  byId("watchlist-clear").disabled = watchlistBusy || !watchlistCodes.size;
   byId("watchlist-codes").innerHTML = codes.map(code =>
     `<button type="button" class="follow-button" data-watch-code="${escapeHTML(code)}" aria-label="移出自选 ${escapeHTML(code)}">${escapeHTML(code)} ×</button>`).join("");
   render();
@@ -618,6 +619,7 @@ function watchlistMessage(text) {
 async function changeWatchlist(code) {
   if (watchlistBusy) return;
   watchlistBusy = true;
+  byId("watchlist-clear").disabled = true;
   const included = !watchlistCodes.has(code);
   try {
     const response = await fetch("/api/funds-watchlist", {
@@ -635,9 +637,34 @@ async function changeWatchlist(code) {
     watchlistMessage(error.message || "资金自选暂无法保存。");
   } finally {
     watchlistBusy = false;
+    byId("watchlist-clear").disabled = !watchlistCodes.size;
   }
 }
 
+async function clearWatchlist() {
+  if (watchlistBusy || !watchlistCodes.size) return;
+  if (!window.confirm(`确定清空全部 ${watchlistCodes.size} 只资金自选吗？`)) return;
+  watchlistBusy = true;
+  byId("watchlist-clear").disabled = true;
+  try {
+    const response = await fetch("/api/funds-watchlist", {
+      method: "POST",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({clear: true}),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    setWatchlist(data.codes);
+    watchlistMessage("资金自选已清空。");
+  } catch (error) {
+    watchlistMessage(error.message || "资金自选暂无法保存。");
+  } finally {
+    watchlistBusy = false;
+    byId("watchlist-clear").disabled = !watchlistCodes.size;
+  }
+}
+
+byId("watchlist-clear").addEventListener("click", clearWatchlist);
 byId("watchlist-form").addEventListener("submit", event => {
   event.preventDefault();
   const code = byId("watchlist-code").value;

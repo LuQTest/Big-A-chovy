@@ -1,40 +1,22 @@
 #!/bin/bash
-# Real-time A-share screening dashboard launcher
-# Double-click this file to start the dashboard server
-
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-PROJECT_PYTHON="$SCRIPT_DIR/../.venv/bin/python3"
-if [ -x "$PROJECT_PYTHON" ]; then
-    PYTHON="$PROJECT_PYTHON"
-else
-    PYTHON="$(command -v python3 || true)"
-fi
-
-if [ -z "$PYTHON" ]; then
-    echo "未找到 python3，请先安装 Python 3。"
+# Local personal research UI. Use --legacy for the original screening engine.
+set -eu
+umask 077
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PY="$HERE/../.venv/bin/python3"
+if [[ ! -x "$PY" ]]; then PY="$(command -v python3)"; fi
+for port in 8765 18769 8876; do
+    if lsof -nP -iTCP:"$port" -sTCP:LISTEN -t >/dev/null 2>&1; then
+        echo "端口 $port 已有服务，本次不重复启动。"
+        if [[ "$port" == 8765 && "${1:-}" != --no-browser ]]; then open http://127.0.0.1:8765/; fi
+        exit 0
+    fi
+done
+unset A_SHARE_STATE_DIR A_SHARE_REPORT_DIR A_SHARE_SHADOW_DATA_DIR A_SHARE_FUNDS_CAPTURE_DIR RADAR_PREVIEW_ONLY ELTDX_DATA_DIR
+cd "$HERE"
+if ! "$PY" -c 'import eltdx' >/dev/null 2>&1; then
+    echo "新版需要 eltdx 3.3.8。可用原入口运行旧版看板。"
     exit 1
 fi
-
-# The dashboard startup can stop processes using this port. Leave an existing
-# service alone so that launching the shortcut does not interrupt it.
-if command -v lsof >/dev/null 2>&1 && lsof -nP -iTCP:8765 -sTCP:LISTEN -t >/dev/null 2>&1; then
-    echo "8765 端口已有服务运行，本次未重启。"
-    echo "如需使用快捷启动的快轨参数，请先停止原服务后再启动。"
-    exit 0
-fi
-
-# 默认 auto 模式启动时会实测直连、proxy_ports.json 中的候选代理端口、
-# 环境代理和 macOS 系统代理，按实际可用延迟择优；换代理软件只改配置文件。
-echo "网络路径：启动时实测直连、候选代理、环境代理和系统代理后择优"
-echo "代理端口配置：$SCRIPT_DIR/scripts/proxy_ports.json"
-
-echo "========================================="
-echo "  A股实时筛选看板"
-echo "  端口: 8765"
-echo "  浏览器将自动打开 http://localhost:8765"
-echo "  资金快轨约 15 秒，慢轨约 90 秒"
-echo "  按 Ctrl+C 停止"
-echo "========================================="
-echo ""
-
-exec "$PYTHON" "$SCRIPT_DIR/scripts/realtime_dashboard.py" --record-funds --pilot-fast-track
+echo "本机资金工作台 · 仅供个人非商业学习研究 · http://127.0.0.1:8765/"
+exec "$PY" "$HERE/scripts/funds_v2/desktop.py" "$@"

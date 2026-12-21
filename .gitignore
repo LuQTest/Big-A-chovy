@@ -50,3 +50,6 @@ tools/shadow_data/shadow_samples.json
 筛选结果/
 /资金回放/
 决策记录/
+
+daily-stock-analysis/scripts/.funds-v2/
+daily-stock-analysis/scripts/funds_v2/frontend/node_modules/
