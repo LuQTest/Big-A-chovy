@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 
-SOURCE = Path(__file__).resolve().parent.parent / "运行实时看板.command"
+SOURCE = Path(__file__).resolve().parent.parent / "运行旧版看板.command"
 
 
 @unittest.skipIf(os.name == "nt" or not Path("/bin/bash").exists(), "macOS/Linux shell test")

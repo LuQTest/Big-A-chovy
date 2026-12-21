@@ -1,0 +1,121 @@
+<script setup lang="ts">
+import { computed } from 'vue';
+import { ChevronDown, ChevronRight } from 'lucide-vue-next';
+import { type Stock, fixed, clock, tone, pct, amount, money } from '../api';
+import { useDesk, usePrefs } from '../stores/workspace';
+import PriceFlowChart from '../charts/PriceFlowChart.vue';
+
+import StockActions from './StockActions.vue';
+const p = defineProps<{ s: Stock; radar: boolean; missing: boolean }>();
+const d = useDesk(),
+  { prefs } = usePrefs();
+const chartStock = computed(() =>
+  p.missing ? { ...p.s, history: p.s.history.map((h) => ({ ...h, net: null, largeNet: null })) } : p.s,
+);
+const stats = computed(
+  () =>
+    [
+      ['当日主力', p.s.mainYuan, '累计净流入'],
+      ['当日超大单', p.s.largeYuan, '包含在主力内，不相加'],
+      [
+        '3 分钟主力增量',
+        p.s.windows[180]?.net,
+        (p.s.windows[180]?.baseline_source === 'slow' ? '慢轨基准 · ' : '') +
+          (p.s.windows[180]?.span_seconds ?? '—') +
+          ' 秒',
+      ],
+    ] as const,
+);
+</script>
+<template>
+  <div class="detail-header-card">
+    <div class="detail-row-main">
+      <div class="detail-identity">
+        <h2 class="detail-title">{{ s.name }}</h2>
+        <span class="detail-code">{{ s.code }}</span><span class="detail-sub">{{ s.sector }}</span>
+      </div>
+      <div class="detail-price-actions">
+        <div class="detail-price-inline">
+          <strong class="detail-price" :class="tone(s.changePct)">{{ fixed(s.price) }}</strong>
+          <span
+            class="detail-pct-pill"
+            :class="(s.changePct ?? 0) > 0 ? 'up' : (s.changePct ?? 0) < 0 ? 'down' : ''"
+            >{{ pct(s.changePct) }}</span
+          >
+        </div>
+        <div class="detail-actions"><StockActions :s="s" detail /></div>
+      </div>
+    </div>
+    <div class="detail-row-meta">
+      <div class="detail-price-kv">
+        <span
+          >均价 {{ fixed(s.vwap) }}　偏离 <b :class="tone(s.gapPct)">{{ pct(s.gapPct) }}</b></span
+        ><span>今高 {{ fixed(s.dayHigh) }}</span
+        ><span>今低 {{ fixed(s.dayLow) }}</span>
+      </div>
+      <div class="detail-timestamps">
+        <template v-if="s.quoteSource === 'priceOnly'">
+          仅保留价格 · {{ s.priceOrigin === 'marketlist' ? '慢轨来源' : '行情接收' }} {{ clock(s.priceAt) }} · 暂停资金判断
+        </template>
+        <template v-else>
+        <template v-if="s.priceAt">行情接收 {{ clock(s.priceAt) }} · </template>资金来源
+        {{ clock(s.sourceAt) }} · 发布 {{ clock(s.receivedAt) }}
+        </template>
+      </div>
+    </div>
+  </div>
+  <div class="stat-grid stat-grid-4">
+    <div class="stat-card" v-for="[label, n, note] in stats">
+      <small>{{ label }}</small><strong :class="tone(missing ? null : n)">{{
+        missing ? '—' : amount(n)
+      }}</strong
+      ><span class="sub">{{ missing ? '资金不可用' : note }}</span>
+    </div>
+    <div class="stat-card">
+      <small>观察提示</small><strong>{{ missing ? '待确认' : s.observation }}</strong
+      ><span class="sub">正式资格未接入</span>
+    </div>
+  </div>
+  <div class="chart-card">
+    <div class="chart-head">
+      <h4>近期价格与分段资金</h4>
+      <small>{{ missing ? '仅显示价格' : radar ? '主力与超大单 · 万元' : '主力净增量 · 万元' }}</small>
+    </div>
+    <PriceFlowChart
+      id="stock-price-chart"
+      aria-label="价格、均价与分段资金"
+      :asset="chartStock"
+      :radar="radar"
+    />
+  </div>
+  <details
+    id="stock-segments-details"
+    class="segment-details"
+    :open="d.segments"
+    @toggle="d.segments = ($event.target as HTMLDetailsElement).open"
+  >
+    <summary>
+      最近 6 条分段明细 <component :is="d.segments ? ChevronDown : ChevronRight" :size="15" />
+    </summary>
+    <table class="mini-table">
+      <thead>
+        <tr>
+          <th>北京时间</th>
+          <th>现价</th>
+          <th>跨度</th>
+          <th>主力增量（万）</th>
+          <th v-if="radar">超大单（万）</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr v-for="x in chartStock.history.slice(-6).reverse()" :key="x.at">
+          <td>{{ clock(x.fundAt ?? x.at) }}</td>
+          <td>{{ fixed(x.price) }}</td>
+          <td>{{ x.span ?? '—' }} 秒</td>
+          <td :class="tone(x.net)">{{ money(x.net) }}</td>
+          <td v-if="radar" :class="tone(x.largeNet)">{{ money(x.largeNet) }}</td>
+        </tr>
+      </tbody>
+    </table>
+  </details>
+</template>

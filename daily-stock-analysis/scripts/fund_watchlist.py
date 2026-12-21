@@ -41,3 +41,10 @@ def update(code, selected, limit):
             return entries
         atomic_write_text(runtime_paths.state_file("fund_watchlist.json"), json.dumps(entries))
         return entries
+
+
+def clear():
+    with _lock:
+        if codes():
+            atomic_write_text(runtime_paths.state_file("fund_watchlist.json"), "[]")
+        return []

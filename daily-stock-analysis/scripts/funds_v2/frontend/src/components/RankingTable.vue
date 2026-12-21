@@ -1,0 +1,206 @@
+<script setup lang="ts">
+import { NDataTable, type DataTableColumns } from 'naive-ui';
+import { h, computed, onMounted, onBeforeUnmount, ref } from 'vue';
+import { ArrowDown, ArrowUp } from 'lucide-vue-next';
+import StockActions from './StockActions.vue';
+import { type Board, type Stock, amount, pct, money, tone, clock } from '../api';
+import { usePrefs, useDesk } from '../stores/workspace';
+type Row = Stock | Board;
+const p = defineProps<{
+  page: string;
+  rows: Row[];
+  current?: string;
+  missing: boolean;
+  order: number;
+  dir: number;
+}>();
+const emit = defineEmits<{ select: [string]; order: [number] }>();
+const d = useDesk(),
+  { prefs } = usePrefs();
+const table = ref<InstanceType<typeof NDataTable>>();
+onMounted(() => table.value?.scrollTo({ top: d.scroll[p.page] || 0 }));
+function remember(e: Event) {
+  d.scroll[p.page] = (e.target as HTMLElement).scrollTop;
+}
+function rowProps(r: Row) {
+  return {
+    tabindex: 0,
+    [p.page === 'sectors' ? 'data-sector-code' : 'data-row-code']: r.code,
+    class: r.code === p.current ? 'chosen' : '',
+    onClick: () => emit('select', r.code),
+    onKeydown: (e: KeyboardEvent) => {
+      if (e.target === e.currentTarget && e.key === 'Enter') emit('select', r.code);
+    },
+  };
+}
+function header(label: string, k: number) {
+  return () =>
+    h('button', { class: ['sorter', p.order === k ? 'sorted' : ''], onClick: () => emit('order', k) }, [
+      label,
+      p.order === k ? h(p.dir < 0 ? ArrowDown : ArrowUp, { size: 12 }) : null,
+    ]);
+}
+const compact = ref(false);
+let observer: ResizeObserver;
+onMounted(() => {
+  observer = new ResizeObserver(([entry]) => (compact.value = entry.contentRect.width < 805));
+  observer.observe(table.value!.$el);
+});
+onBeforeUnmount(() => observer?.disconnect());
+function status(r: Row) {
+  const radar = p.page === 'radar';
+
+  const s = r as Stock,
+    [m, l] = s.radarFlow;
+  const text =
+    s.quoteSource === 'priceOnly' ? '仅价格 · 等资金' : s.price == null
+      ? s.observation
+      : p.missing
+        ? '东财未确认'
+        : radar
+          ? m == null || l == null
+            ? '缺基准'
+            : m > 0 && l > 0
+              ? '双流入'
+              : m < 0 && l < 0
+                ? '双流出'
+                : '仅观察'
+          : s.observation;
+  return h(
+    'span',
+    { class: ['tag', text === '双流入' ? 'tag-up' : text === '双流出' ? 'tag-down' : 'tag-plain'] },
+    text,
+  );
+}
+const columns = computed<DataTableColumns<Row>>(() => {
+  const board = p.page === 'sectors',
+    radar = p.page === 'radar',
+    market = p.page === 'market';
+  function flow(k: number, label: string, read: (r: Row) => number | null | undefined) {
+    const max = Math.max(1, ...p.rows.map((r) => Math.abs(read(r) ?? 0)));
+    return {
+      key: k,
+      title: header(label, k),
+      align: 'right' as const,
+      render: (r: Row) => {
+        const v = read(r),
+          w = r.windows[k],
+          slow = w?.baseline_source === 'slow';
+        return h(
+          'div',
+          { class: ['flow-cell', tone(v)], title: w ? '实际 ' + w.span_seconds + ' 秒' : '' },
+          [
+            board ? amount(v) : money(v),
+            v ? h('i', { style: { width: (Math.abs(v) * 100) / max + '%' } }) : null,
+            slow ? h('small', '慢轨基准 · ' + w.span_seconds + ' 秒') : null,
+          ],
+        );
+      },
+    };
+  }
+  const cols: DataTableColumns<Row> = [
+    {
+      key: 'name',
+      title: board ? '行业板块' : '股票',
+      width: board ? 116 : compact.value ? 146 : 166,
+      render: (r) =>
+        h('div', { class: 'stock-cell' }, [
+          'price' in r ? h(StockActions, { s: r }) : null,
+          h('div', { class: 'stock-meta' }, [
+            h('strong', { class: 'stock-name' }, r.name),
+            h(
+              'small',
+              { class: 'stock-sub' },
+              r.code + ('sector' in r && prefs.industry ? ' · ' + r.sector : ''),
+            ),
+            compact.value && !board ? status(r) : null,
+          ]),
+        ]),
+    },
+  ];
+  if (!board)
+    cols.push({
+      key: 'price',
+      title: radar ? '现价 / 涨跌' : '现价',
+      align: 'right',
+      width: radar ? 82 : compact.value ? 49 : 66,
+      render: (r) => {
+        const stock = r as Stock;
+        return h('div', [
+          stock.price?.toFixed(2) ?? '—',
+          stock.quoteSource === 'priceOnly' ? h('small', {
+            style: 'display:block;font-size:11px;color:#925310;line-height:14px',
+            title: stock.priceOrigin === 'marketlist' ? '慢轨行情来源时间（北京）' : '通达信行情接收时间（北京）'
+          }, clock(stock.priceAt)) : null,
+          radar ? h('div', { class: tone(stock.changePct) }, pct(stock.changePct)) : null,
+        ]);
+      },
+    });
+  cols.push({
+    key: 'pct',
+    title: header(radar ? '30秒涨跌' : '涨跌幅', -1),
+    align: 'right',
+    width: compact.value ? 59 : 73,
+    render: (r) => {
+      const n = 'change' in r ? r.change : radar ? r.move30 : r.changePct;
+      return h('span', { class: tone(n) }, pct(n));
+    },
+  });
+  if (board) {
+    for (const [k, label] of [
+      [180, '3 分钟'],
+      [300, '5 分钟'],
+      [1800, '30 分钟'],
+      [3600, '1 小时'],
+      [0, '当天'],
+    ] as const)
+      cols.push(flow(k, label, (r) => (k ? r.windows[k]?.net : (r as Board).main)));
+    return cols;
+  }
+  if (radar) {
+    cols.push(
+      flow(-2, '30 秒成交额', (r) => (r as Stock).radarAmount[0]),
+      flow(30, '30 秒主力', (r) => (p.missing ? null : (r as Stock).radarFlow[0])),
+      flow(-3, '30 秒超大单', (r) => (p.missing ? null : (r as Stock).radarFlow[1])),
+    );
+  } else {
+    const periods = market ? [180, 300] : [30, 60, 180, 300];
+    cols.push({
+      title: '主力资金净增量 · 万元',
+      key: 'flows',
+      align: 'center',
+      children: periods.map((k) =>
+        flow(k, k === 30 ? '约30秒' : k / 60 + '分钟', (r) => (p.missing ? null : r.windows[k]?.net)),
+      ),
+    });
+  }
+  if (prefs.gap)
+    cols.push({
+      key: 'gap',
+      title: '距均价',
+      align: 'right',
+      width: compact.value ? 59 : 71,
+      render: (r) => h('span', { class: tone((r as Stock).gapPct) }, pct((r as Stock).gapPct)),
+    });
+  if (!compact.value)
+    cols.push({ key: 'status', title: '观察状态', align: 'center', width: 110, render: status });
+  return cols;
+});
+</script>
+<template>
+  <n-data-table
+    ref="table"
+    class="ranking"
+    :data="rows"
+    :row-key="(r: Row) => r.code"
+    :columns="columns"
+    :row-props="rowProps"
+    :bordered="false"
+    :virtual-scroll="page === 'sectors'"
+    flex-height
+    size="small"
+    @scroll="remember"
+  >
+    <template #empty>当前没有符合条件的数据</template></n-data-table
+  >
+</template>
