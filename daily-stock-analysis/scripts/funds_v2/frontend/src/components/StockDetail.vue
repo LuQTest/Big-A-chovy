@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { ChevronDown, ChevronRight } from 'lucide-vue-next';
-import { type Stock, fixed, clock, tone, pct, amount, money } from '../api';
+import { type Stock, lots, multiple, fixed, clock, tone, pct, amount, money } from '../api';
 import { useDesk, usePrefs } from '../stores/workspace';
 import PriceFlowChart from '../charts/PriceFlowChart.vue';
 
@@ -18,8 +18,10 @@ const stats = computed(
       ['当日主力', p.s.mainYuan, '累计净流入'],
       ['当日超大单', p.s.largeYuan, '包含在主力内，不相加'],
       [
-        '3 分钟主力增量',
-        p.s.windows[180]?.net,
+        p.s.selection3m ? '入选时 3 分钟增量' : '3 分钟主力增量',
+        p.s.windows[180]?.net ?? p.s.selection3m?.net,
+        p.s.selection3m ? '历史 · ' + clock(p.s.selection3m.asOf) :
+        (p.s.windows[180]?.asOf ? '截至 ' + clock(p.s.windows[180].asOf) + ' · ' : '') +
         (p.s.windows[180]?.baseline_source === 'slow' ? '慢轨基准 · ' : '') +
           (p.s.windows[180]?.span_seconds ?? '—') +
           ' 秒',
@@ -74,6 +76,17 @@ const stats = computed(
     <div class="stat-card">
       <small>观察提示</small><strong>{{ missing ? '待确认' : s.observation }}</strong
       ><span class="sub">正式资格未接入</span>
+    </div>
+  </div>
+  <div class="stat-grid" v-if="radar || ['focus', 'watchlist'].includes(d.frame?.scope ?? '')">
+    <div class="stat-card" v-for="n in [30,60]" :key="n">
+      <small>{{ n === 30 ? '30 秒' : '1 分钟' }}成交量 · 手</small>
+      <strong>{{ lots(n === 30 ? s.volume?.lots30 : s.volume?.lots60) }}</strong>
+      <span class="sub">{{ (n === 30 ? s.volume?.span30 : s.volume?.span60)?.toFixed(1) ?? '—' }} 秒 · {{ s.volume?.receivedAt ? clock(s.volume.receivedAt) + " 接收" : "按接收时间" }}</span>
+    </div>
+    <div class="stat-card" title="近 30 秒每秒成交手数 ÷ 此前 60 秒每秒成交手数。基准为零或不完整时不计算。">
+      <small>放量倍数</small><strong>{{ multiple(s.volume?.ratio) }}</strong>
+      <span class="sub">近 30 秒对比此前 60 秒</span>
     </div>
   </div>
   <div class="chart-card">

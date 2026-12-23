@@ -61,6 +61,9 @@ function metric(s: Stock | Board) {
   if ('change' in s) return k === -1 ? s.change : k === 0 ? s.main : s.windows[k]?.net;
   if (k === -1) return radar ? s.move30 : s.changePct;
   if (k === 30 && radar) return missing.value ? null : s.radarFlow[0];
+  if (k === -4) return s.volume?.ratio;
+  if (k === -5) return s.volume?.lots30;
+  if (k === -6) return s.volume?.lots60;
   if (k === -2) return s.radarAmount[0];
   if (missing.value) return null;
   if (k === -3) return s.radarFlow[1];
@@ -119,7 +122,7 @@ function preset(n: string) {
 }
 </script>
 <template>
-  <div class="split-workspace">
+  <div class="split-workspace" :class="{ 'volume-layout': radar || focus || wl }">
     <section class="panel list-panel">
       <div class="panel-head">
         <div>
@@ -129,7 +132,7 @@ function preset(n: string) {
               board
                 ? '东财多级行业'
                 : market
-                  ? '主板及创业板'
+                  ? d.boardLabel
                   : wl
                     ? d.watchlist.length + ' / 15 只'
                     : focus
@@ -144,11 +147,13 @@ function preset(n: string) {
                 : market
                   ? '主力净流入变化 · 90 秒目标'
                   : focus
-                    ? '先筛价格再取前 8 · 90 秒重选 · 15 秒跟踪'
+                    ? '排除涨停后取前 8 · 90 秒重选 · 15 秒跟踪'
                     : wl
                       ? '独立名单 · 15 秒目标 · 自选优先'
                       : '通达信沪深北 · 15 秒目标 · 金额单位为万元'
             }}
+            <span v-if="radar || focus"> · {{ d.boardLabel }}</span>
+            <span v-if="board && v.members"> · 同业个股 · {{ d.boardLabel }}</span>
           </p>
         </div>
         <div v-if="radar" class="segmented">
@@ -172,16 +177,21 @@ function preset(n: string) {
             ><template #trigger
               ><n-button size="small" id="btn-focus-rules">筛选规则</n-button></template
             >
-            主板与创业板共享价格区间内，3 分钟主力净增量为正，按增量降序取前
-            8，同额按代码升序。缺基准不补位。持仓与观察池不占名额，自选独立。约 90 秒重选，15
+            主板、创业板按昨收和所属板块推算涨停价，精确到分。新股等特殊情形或昨收缺失时不推断。触及涨停从重点移出，开板后下一轮重选。价格区间内，3 分钟主力净增量为正，按增量降序取前
+            8，同额按代码升序。缺基准不补位。按所选交易板筛选后排名，符合条件不足 8 只时按实际数量显示。持仓与观察池不占名额，自选独立。约 90 秒重选，15
             秒跟踪。短窗需积累。3、5
             分钟缺快轨历史时，以慢轨历史值为起点、当前快轨值为终点，仅用于展示。</n-popover
           >
           <span class="tag"
-            >已入批 {{ d.frame?.requested.filter((c) => d.frame?.focus.includes(c)).length ?? 0 }} /
-            {{ d.frame?.focus.length ?? 0 }}</span
+            >已入批 {{ d.frame?.requested.filter((c) => d.visibleFocus.includes(c)).length ?? 0 }} /
+            {{ d.visibleFocus.length }}</span
           ></template
         >
+      </div>
+      <div v-if="focus && !d.boardSynced" class="panel-sub" role="status">
+        {{ d.frame && d.frame.focusBoard === undefined
+          ? '当前服务尚未加载交易板重选功能，暂时只过滤显示。'
+          : '等待交易板范围同步，当前名单尚未重选。' }}
       </div>
       <div class="kpi-strip" v-if="radar">
         <div class="kpi-box" v-for="(n, i) in kpis">
@@ -213,7 +223,7 @@ function preset(n: string) {
             placeholder="不限"
           />
           <button
-            v-for="n in ['', '20', '50', '100']"
+            v-for="n in ['', '20', '30', '50', '100']"
             class="btn btn-sm btn-chip"
             :class="{ active: d.price.max === n && +d.price.min === 0 }"
             @click="preset(n)"
@@ -234,7 +244,7 @@ function preset(n: string) {
       <div class="toolbar" v-if="board">
         <label
           ><n-switch id="sector-load-members" v-model:value="v.members" size="small" />
-          加载同业个股（按需扫描）</label
+          显示同业个股（共享全市场快照）</label
         ><n-input
           size="small"
           style="width: 190px"

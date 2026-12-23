@@ -1493,3 +1493,16 @@ dialog.drawer {
     padding-inline: 3px;
   }
 }
+
+@media (min-width: 1691px) {
+  .split-workspace.volume-layout {
+    grid-template-columns: minmax(0, 1.85fr) minmax(560px, 1fr);
+  }
+}
+.board-options, .board-options label {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+}
+.board-options label { gap: 7px; cursor: pointer; }
+.board-options input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
