@@ -16,7 +16,7 @@ def stock(r):
                 price=p,changePct=r.get('change'),sector=r.get('sector',''),vwap=v,
                 gapPct=(p/v-1)*100 if valid(p) and valid(v) and v>0 else None,
                 dayHigh=r.get('high'),dayLow=r.get('low'),mainYuan=r.get('main'),largeYuan=r.get('large'),
-                observation=r.get('notice') or ' · '.join(filter(None,[obs.get('position'),
+                volume=r.get("volume"),observation=r.get('notice') or ' · '.join(filter(None,[obs.get('position'),
                   ('回落时' if obs.get('retreat') else '')+obs.get('flow','')])) or '仅观察',
                 sourceAt=r.get('at'),priceAt=r.get('priceAt'),receivedAt=r.get('received'),
                 radarFlow=[None]*4,radarAmount=[None]*3,move30=None,windows=r.get('windows',{}),
@@ -44,7 +44,7 @@ def radar_stock(x,received,now):
         main=m if fresh else None,large=l if fresh else None,history=points,
         vwap=points[-1]['vwap'] if points else None))
     flow=x['flow'] if fresh else [None]*4
-    row.update(radarTracked=True,radarTop=x['top'],radarNear=x['near'],move30=x['move30'],
+    row.update(volume=x.get("volume"),radarTracked=True,radarTop=x['top'],radarNear=x['near'],move30=x['move30'],
        radarAmount=x['amount'],radarFlow=flow,observation='待东财确认' if not fresh else
        '短窗采集中' if None in flow[:2] else '双流入' if min(flow[:2])>0 else '双流出' if max(flow[:2])<0 else '仅观察',
        windows=calculate_windows([(s,n) for s,n,_ in fresh_points],as_of=now,max_age_seconds=30,
@@ -77,6 +77,7 @@ def snapshot(control,state,scope,etag=None,*,observe_only=False):
         frame={}
         codes=list(feed.watch)
         limits=feed.limits
+        focus_board=feed.focus_board
         requested=list(feed.requested) if active else []
         focus=list(feed.focus) if active and now-feed.stamps.get('marketlist',0)<135 else []
         if active and (fast or board or scope=='market'):
@@ -84,14 +85,20 @@ def snapshot(control,state,scope,etag=None,*,observe_only=False):
             frame=info['replay']['frames'][0]['data'] or {}
             focus=info['focus_codes']
             if not note and scope=='focus' and not focus:
-                note='没有符合条件的股票' if info['focus_ready'] else '等待完整的 3 分钟资金基准 · 首次约需 4 分钟'
+                note='没有符合条件的股票' if info['focus_ready'] else '后台积累 3 分钟资金基准 · 可切换页面'
+        volumes=feed.focus_volume(now) if scope=='focus' and active and enabled['eltdx'] else {}
         pending={}
+        selection={}
         if scope=='focus' and focus and feed.joined and enabled['marketlist'] and enabled['eltdx'] and enabled['eastmoney']:
             for x in feed.data.get('marketlist',()):
                 code=x['code']
                 if (code in focus and code in feed.joined and 0<=now-feed.joined[code]<=30
-                        and 0<=now-x['at']<=30 and phase(x['at'])==phase(now)):
-                    pending[code]=x
+                        and 0<=now-x['at']<=90 and phase(x['at'])==phase(now)):
+                    # The rank snapshot is historical context, never a fast signal.
+                    if x['windows'].get(180):
+                        selection[code]=dict(x['windows'][180],asOf=x['at'])
+                    if now-x['at']<=30:
+                        pending[code]=x
         prices={k:v for k,v in feed.last_prices.items()
                 if active and fast and phase(v['priceAt'])==phase(now) and v['priceAt']<=now}
         names=feed.names
@@ -111,7 +118,7 @@ def snapshot(control,state,scope,etag=None,*,observe_only=False):
             h=meta['health'].get(k)
             if h and not h['ok'] and h['at']>=stamps.get(k,0):
                 note='本轮采集未完成 · '+h['message']
-    rev=(scope,tuple(pending),active,len(rows),len(sectors),note,enabled,limits,codes,focus,stamps.get('sectors') if board else None,
+    rev=(scope,focus_board,selection,volumes,[(r['code'],r['windows'].get(180)) for r in rows] if scope=='focus' else None,tuple(pending),active,len(rows),len(sectors),note,enabled,limits,codes,focus,stamps.get('sectors') if board else None,
          stamps.get('marketlist') if scope in ('market','members') or fast else None,
          (stamps.get('focus'),requested,[(r['code'],r['at']) for r in rows],prices) if fast else None,
          (state.get('round'),state.get('stamp'),[(r['code'],bool(r['today'][0] and now-r['today'][0]<=30)) for r in rows]) if radar else None)
@@ -138,7 +145,12 @@ def snapshot(control,state,scope,etag=None,*,observe_only=False):
                 stocks.append(item)
                 continue
             stocks.append(stock(row or dict(code=code,name=names.get(code),notice='已入批 · 等待行情' if code in requested else '未进本轮快轨')))
+        for item in stocks:
+            if item['code'] in selection and not item['windows'].get(180):
+                item['selection3m']=selection[item['code']]
+            if item['code'] in volumes:
+                item['volume']=volumes[item['code']]
     else:stocks=[stock(r) for r in rows if valid(r.get('price')) and r['price']>0]
-    return dict(scope=scope,kind='live',revision=token,enabled=enabled,active=active,note=note,
+    return dict(scope=scope,kind='live',focusBoard=focus_board,revision=token,enabled=enabled,active=active,note=note,
         stocks=stocks,sectors=sectors,watchlist=codes,focus=focus,requested=requested if fast else [],
         limits=limits,stats={k:state.get(k) for k in ('count','valid','duration','matched','requested')} if radar and active else {})

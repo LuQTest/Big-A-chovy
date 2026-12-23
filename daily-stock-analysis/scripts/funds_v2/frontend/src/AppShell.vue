@@ -39,7 +39,7 @@ watch(
 );
 const badges = computed<Record<string, number>>(() => ({
   ...(route.name === 'radar' ? { radar: d.stocks.filter((s) => s.radarTop).length } : {}),
-  focus: d.frame?.focus.length ?? 0,
+  focus: d.visibleFocus.length,
   watchlist: d.watchlist.length,
 }));
 </script>

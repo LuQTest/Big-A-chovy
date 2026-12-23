@@ -27,7 +27,7 @@ def scan(client,pool,codes,log,connections):
         log.append(time.time())
         qs=client.quotes.get_snapshots(part)
         t=time.time()
-        rows={q.full_code:(t,q.last_price,q.amount,q.time_raw,q.pre_close_price,q.total_hand) for q in qs}
+        rows={q.full_code:(t,q.last_price,q.amount,q.time_raw,q.pre_close_price,q.total_hand,q.active1) for q in qs}
         if len(qs)!=len(part) or set(rows)!=set(part):raise ValueError('快照批次缺失或重复')
         return rows
     pending=set()

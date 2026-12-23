@@ -187,3 +187,51 @@ class Workspace(TestCase):
         self.now+=31
         row=self.read('focus')['stocks'][0]
         self.assertEqual((row['price'],row['priceOrigin']),(12,'eltdx'))
+
+class RotationReuse(TestCase):
+    def test_rotated_before_next_request(self):
+        with TemporaryDirectory() as temp,patch('time.time',return_value=t+180) as now:
+            c=Controller(Path(temp),lambda:None)
+            f=c.feed
+            from test_volume import points
+            history=points([100,115,130,145,160,190,220],[90,105,120,135,150,165,180])
+            f.capture_volume({'sh600000':history})
+            history.clear()
+            for i in range(3):
+                f.publish('marketlist',[dict(code='600000',name='模拟',at=t+i*90,main=i,large=0,sector='',price=10)],t+i*90)
+            a=snapshot(c,{},'focus')
+            row=a['stocks'][0]
+            self.assertEqual(row['volume']['ratio'],2)
+            self.assertEqual(row['windows'][180]['net'],2)
+            self.assertFalse(f.requested or f.history['focus'] or c.requests)
+            now.return_value+=31
+            expired=snapshot(c,{},'focus','"'+a['revision']+'"')['stocks'][0]
+            self.assertFalse(expired['volume'] or expired['windows'])
+    def test_mixed_origin_and_expiry(self):
+        with TemporaryDirectory() as temp:
+            f=Controller(Path(temp),lambda:None).feed
+            f.baselines['600000']=((t,100),(t+100,101))
+            f.history['focus']['600000']=[dict(at=t+220,main=104),dict(at=t+230,main=106)]
+            def value(now):
+                row=dict(code='600000',at=t+230,windows={})
+                f.fill_three_minutes(row,now)
+                return row['windows'].get(180)
+            self.assertEqual(value(t+235),dict(net=4,span_seconds=220,baseline_source='slow',asOf=t+220))
+            self.assertIsNone(value(t+251))
+            f.history['focus']['600000'].insert(0,dict(at=t+70,main=106))
+            self.assertEqual(value(t+251),dict(net=0,span_seconds=160,baseline_source='fast'))
+    def test_delayed_first_batch_is_context_only(self):
+        with TemporaryDirectory() as temp,patch('time.time',return_value=t+211) as now:
+            c=Controller(Path(temp),lambda:None)
+            f=c.feed
+            for i in range(3):
+                f.publish('marketlist',[dict(code='600000',name='模拟',at=t+i*90,main=i,large=0,sector='',price=10)],t+i*90+31)
+            d=snapshot(c,{},'focus')
+            x=d['stocks'][0]
+            self.assertFalse(x['windows'])
+            self.assertEqual(x['selection3m'],dict(net=2,span_seconds=180,asOf=t+180))
+            self.assertFalse(f.history['focus'] or c.requests)
+            now.return_value+=31
+            x=snapshot(c,{},'focus','"'+d['revision']+'"')['stocks'][0]
+            self.assertNotIn('selection3m',x)
+            self.assertFalse(x['windows'])

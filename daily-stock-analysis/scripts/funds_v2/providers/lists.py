@@ -1,19 +1,20 @@
 import json, time, re, math, urllib.request, urllib.parse
 from .eastmoney import cfg,DirectOnly,FIELDS as common
 from .clock import valid
+from limit_price import upper_cents
 
 class Lists:
     def __init__(self,industry):
         self.industry=industry
         self.ROLE=self.ID='sectors' if industry else 'marketlist'
         self.TITLE='行业板块资金' if industry else '全市场资金'
-        self.NOTE=('东财行业 · 打开板块页时采集' if industry else '主板和创业板 · 全市场、重点跟踪或同业列表使用')
-        self.FIELDS={**common,'enabled':dict(label='允许按需采集',default=True),
+        self.NOTE=('东财行业 · 打开板块页时采集' if industry else '主板和创业板 · 盘中后台约 90 秒一轮，重点跟踪与同业共享')
+        self.FIELDS={**common,'enabled':dict(label='允许按需采集' if self.industry else '启用后台采集',default=True),
                      'path':dict(common['path'],default=cfg['endpoints']['clist']['path'])}
     def page(self,n,opt):
         q=dict(pn=n,pz=100,po=1,np=1,fltt=2,invt=2,fid='f12',ut=opt['ut'],
                fs='m:90+t:2' if self.industry else 'm:1+t:2,m:0+t:6,m:0+t:80',
-               fields='f12,f14,f3,f62,f66,f124' if self.industry else 'f12,f13,f14,f2,f3,f5,f6,f100,f124,f62,f66,f15,f16')
+               fields='f12,f14,f3,f62,f66,f124' if self.industry else 'f12,f13,f14,f2,f3,f5,f6,f100,f124,f62,f66,f15,f16,f18')
         req=urllib.request.Request(opt['host']+opt['path']+'?'+urllib.parse.urlencode(q), headers=cfg['default_headers'])
         with urllib.request.build_opener(DirectOnly).open(req,timeout=opt['timeout']) as f:
             data=json.loads(f.read(500000))
@@ -39,7 +40,7 @@ class Lists:
                     if str(r['f13']) not in ('0','1'):raise ValueError('市场号异常')
                     key=str(r['f13'])+'.'+code
                     vol,amt=number('f5'),number('f6')
-                    row.update(key=key,sector=str(r.get('f100') or ''),price=number('f2'),large=number('f66'),high=number('f15'),low=number('f16'),
+                    row.update(limitCents=upper_cents(code,row['name'],number('f18')),key=key,sector=str(r.get('f100') or ''),price=number('f2'),large=number('f66'),high=number('f15'),low=number('f16'),
                                vwap=amt/(100*vol) if vol and amt and vol>0 and amt>0 else None)
                 if key in result:raise ValueError('重复代码')
                 result[key]=row

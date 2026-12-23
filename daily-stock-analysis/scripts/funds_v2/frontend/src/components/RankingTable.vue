@@ -3,7 +3,7 @@ import { NDataTable, type DataTableColumns } from 'naive-ui';
 import { h, computed, onMounted, onBeforeUnmount, ref } from 'vue';
 import { ArrowDown, ArrowUp } from 'lucide-vue-next';
 import StockActions from './StockActions.vue';
-import { type Board, type Stock, amount, pct, money, tone, clock } from '../api';
+import { type Board, type Stock, lots, multiple, amount, pct, money, tone, clock } from '../api';
 import { usePrefs, useDesk } from '../stores/workspace';
 type Row = Stock | Board;
 const p = defineProps<{
@@ -40,10 +40,13 @@ function header(label: string, k: number) {
       p.order === k ? h(p.dir < 0 ? ArrowDown : ArrowUp, { size: 12 }) : null,
     ]);
 }
-const compact = ref(false);
+const compact = ref(false), showLots = ref(false);
 let observer: ResizeObserver;
 onMounted(() => {
-  observer = new ResizeObserver(([entry]) => (compact.value = entry.contentRect.width < 805));
+  observer = new ResizeObserver(([entry]) => {
+    compact.value = entry.contentRect.width < 860;
+    showLots.value = entry.contentRect.width >= 1020;
+  });
   observer.observe(table.value!.$el);
 });
 onBeforeUnmount(() => observer?.disconnect());
@@ -83,6 +86,12 @@ const columns = computed<DataTableColumns<Row>>(() => {
       title: header(label, k),
       align: 'right' as const,
       render: (r: Row) => {
+        const selected = (r as Stock).selection3m;
+        if (k === 180 && selected && !p.missing && !r.windows[k]) {
+          return h('div', { class: 'flow-cell', title: '入选时的历史增量，未参与实时排序' }, [
+            money(selected.net), h('small', '入选 ' + clock(selected.asOf)),
+          ]);
+        }
         const v = read(r),
           w = r.windows[k],
           slow = w?.baseline_source === 'slow';
@@ -92,7 +101,9 @@ const columns = computed<DataTableColumns<Row>>(() => {
           [
             board ? amount(v) : money(v),
             v ? h('i', { style: { width: (Math.abs(v) * 100) / max + '%' } }) : null,
-            slow ? h('small', '慢轨基准 · ' + w.span_seconds + ' 秒') : null,
+            w?.asOf ? h('small', '截至 ' + clock(w.asOf)) :
+              slow ? h('small', '慢轨基准 · ' + w.span_seconds + ' 秒') :
+              w?.baseline_source === 'fast' ? h('small', '快轨基准 · ' + w.span_seconds + ' 秒') : null,
           ],
         );
       },
@@ -172,6 +183,26 @@ const columns = computed<DataTableColumns<Row>>(() => {
       children: periods.map((k) =>
         flow(k, k === 30 ? '约30秒' : k / 60 + '分钟', (r) => (p.missing ? null : r.windows[k]?.net)),
       ),
+    });
+  }
+  if (!market) {
+    if (showLots.value) {
+      for (const [n, key] of [[30, -5], [60, -6]] as const) {
+        cols.push({
+          key, title: header(n === 30 ? '30秒量·手' : '1分钟量·手', key),
+          width: 86, align: 'right',
+          render: (r) => {
+            const v = (r as Stock).volume, span = v?.[n === 30 ? 'span30' : 'span60'];
+            return h('span', { title: span ? '实际 ' + span.toFixed(1) + ' 秒' : '等待有效成交量' },
+              lots(v?.[n === 30 ? 'lots30' : 'lots60']));
+          },
+        });
+      }
+    }
+    cols.push({
+      key: -4, title: header('放量倍数', -4), width: 80, align: 'right',
+      render: (r) => h('span', { title: '近 30 秒每秒成交手数 ÷ 此前 60 秒每秒成交手数' },
+        multiple((r as Stock).volume?.ratio)),
     });
   }
   if (prefs.gap)

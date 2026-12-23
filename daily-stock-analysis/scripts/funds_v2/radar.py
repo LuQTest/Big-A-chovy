@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = Path(__file__).resolve().parent
 from controller import Controller
+from volume_metrics import volume_windows
 from providers import REGISTRY
 from providers.clock import phase,valid,BJ
 from providers.eastmoney import extract
@@ -50,7 +51,7 @@ class Radar:
         if quotes.keys()!=self.names.keys(): raise ValueError('快照不完整')
         candidates={}
         for k,row in quotes.items():
-            t,p,amt,raw,prev,vol=row
+            t,p,amt,raw,prev,vol=row[:6]
             if not all(valid(x) and x>0 for x in (t,p,amt,raw)) or now-t>15:
                 self.history.pop(k,None)
                 continue
@@ -58,7 +59,7 @@ class Radar:
             if h and (t-h[-1][0]>23 or raw<h[-1][3] or amt<h[-1][2] or phase(t)!=phase(h[-1][0])):
                 h.clear()
             if h and raw==h[-1][3]:
-                if amt!=h[-1][2] or p!=h[-1][1]: h.clear()
+                if amt!=h[-1][2] or p!=h[-1][1] or vol!=h[-1][5]: h.clear()
                 else:continue
             h.append(row)
             if len(h)<2:continue
@@ -69,7 +70,7 @@ class Radar:
         self.leaders=ranked[:8]
         self.near=[]
         for k in ranked:
-            _,p,amt,_,_,vol=quotes[k]
+            _,p,amt,_,_,vol=quotes[k][:6]
             if valid(vol) and vol>0 and .99<=p*100*vol/amt<=1:
                 self.near.append(k)
                 if len(self.near)==4: break
@@ -82,7 +83,7 @@ class Radar:
         for k in keys:
             h=self.history.get(k)
             if not h or now-h[-1][0]>25:continue
-            t,p,amt,raw,prev,vol=h[-1]
+            t,p,amt,raw,prev,vol=h[-1][:6]
             point=em.get(k)
             hist=self.flow.setdefault(k,deque(maxlen=16))
             if point and hist and point[0]<hist[-1][0]:
@@ -95,7 +96,7 @@ class Radar:
                 move=(p/prev-1)*100 if valid(prev) and prev>0 else None,
                 gap=(p/vwap-1)*100 if vwap else None,
                 move30=dp/(p-dp)*100 if dp is not None else None,
-                amount=[change(h,n,2) for n in (30,60,180)],
+                volume=volume_windows(h),amount=[change(h,n,2) for n in (30,60,180)],
                 today=point or [None]*3,
                 flow=[change(hist,n,i) if point else None for n in (30,60) for i in (1,2)],
                 funds=[x[:] for x in hist] if point else [],series=[[x[0],x[1],x[2],x[2]/(100*x[5]) if valid(x[5]) and x[5]>0 else None] for x in h]))
@@ -183,6 +184,9 @@ def run():
             slow=0
             local_start=time.perf_counter()
             discovery=radar.select(rows,time.time())
+            # Freeze only references to the latest samples. The slow thread can
+            # re-rank while the next scan is mutating Radar.history.
+            feed.capture_volume(radar.history)
             keys=list(dict.fromkeys(feed.priorities()+discovery))[:60]
             local_ms=round((time.perf_counter()-local_start)*1000,2)
             assert len(keys)<=60 and len(set(keys))==len(keys)
@@ -295,6 +299,13 @@ class Handler(BaseHTTPRequestHandler):
             if not 0<n<=8192:raise ValueError('配置长度异常')
             body=json.loads(self.rfile.read(n))
             if not isinstance(body,dict):raise ValueError('需要配置对象')
+            # A board change replaces a scheduled workspace read. It never starts a scan.
+            if self.path=='/api/workspace':
+                scope=body['scope']
+                if not isinstance(scope,str) or scope not in workspace_api.SCOPES:
+                    raise ValueError('未知模块')
+                control.feed.set_focus_board(body['focusBoard'])
+                return self.reply(workspace_api.snapshot(control,state,scope))
             if self.path=='/api/focus-range':
                 return self.reply(dict(limits=control.feed.set_range(body['low'],body['high'])))
             if self.path=='/api/funds-watchlist':

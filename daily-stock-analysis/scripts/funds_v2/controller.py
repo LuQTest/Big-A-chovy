@@ -47,7 +47,10 @@ class Controller:
                 opt=v['values'][p.ID]
                 if previous.get(k)!=opt:
                     self.feed.reset(k);due[k]=0;previous[k]=opt
-                if not opt['enabled'] or not self.feed.wanted(k) or time.time()<max(v['until'],due[k]):continue
+                # Focus ranking needs consecutive market snapshots even with no open tab.
+                if not opt['enabled'] or (k=='sectors' and not self.feed.wanted(k)):
+                    continue
+                if time.time()<max(v['until'],due[k]):continue
                 start=time.time()
                 due[k]=start+90
                 def page(n):
