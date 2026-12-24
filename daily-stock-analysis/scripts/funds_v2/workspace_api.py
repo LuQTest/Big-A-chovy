@@ -44,7 +44,7 @@ def radar_stock(x,received,now):
         main=m if fresh else None,large=l if fresh else None,history=points,
         vwap=points[-1]['vwap'] if points else None))
     flow=x['flow'] if fresh else [None]*4
-    row.update(volume=x.get("volume"),radarTracked=True,radarTop=x['top'],radarNear=x['near'],move30=x['move30'],
+    row.update(inflowCheck=x.get("inflowCheck") if fresh else None,volume=x.get("volume"),radarTracked=True,radarTop=x['top'],radarNear=x['near'],move30=x['move30'],
        radarAmount=x['amount'],radarFlow=flow,observation='待东财确认' if not fresh else
        '短窗采集中' if None in flow[:2] else '双流入' if min(flow[:2])>0 else '双流出' if max(flow[:2])<0 else '仅观察',
        windows=calculate_windows([(s,n) for s,n,_ in fresh_points],as_of=now,max_age_seconds=30,
@@ -109,7 +109,9 @@ def snapshot(control,state,scope,etag=None,*,observe_only=False):
         rows=[r for r in rows if 0<=now-r['at']<=30 and 0<=now-r.get('priceAt',r['at'])<=30
               and phase(r['at'])==phase(now)==phase(r.get('priceAt',r['at']))]
     if radar:
-        rows=[r for r in state.get('rows',[]) if active and 0<=now-r['stamp']<=30]
+        rows=[r for r in state.get('rows',[]) if active and 0<=now-r['stamp']<=30 and phase(r['stamp'])==phase(now)]
+        if not rows and state.get('rows') and note=='采集中':
+            note='雷达行情已过期，等待下一轮扫描'
     if active and not note and (board or scope=='market'):
         if board and not sectors:note='等待完整行业分页'
         elif scope!='sector' and not rows:note='等待完整全市场分页 · 首次约需 30–60 秒'
@@ -153,4 +155,4 @@ def snapshot(control,state,scope,etag=None,*,observe_only=False):
     else:stocks=[stock(r) for r in rows if valid(r.get('price')) and r['price']>0]
     return dict(scope=scope,kind='live',focusBoard=focus_board,revision=token,enabled=enabled,active=active,note=note,
         stocks=stocks,sectors=sectors,watchlist=codes,focus=focus,requested=requested if fast else [],
-        limits=limits,stats={k:state.get(k) for k in ('count','valid','duration','matched','requested')} if radar and active else {})
+        limits=limits,stats={k:state.get(k) for k in ('count','valid','duration','matched','requested','baselines','radarMatched','radarRequested')} if radar and active else {})

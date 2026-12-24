@@ -31,6 +31,13 @@ export interface Stock extends Asset {
   priceAt?: number | null;
   sourceAt: number | null;
   observation: string;
+  inflowCheck?: {
+    startedAt: number;
+    at: number;
+    warningAt?: number;
+    failedAt?: number;
+    evidence?: [number, number];
+  } | null;
   mainYuan: number | null;
   largeYuan: number | null;
   radarFlow: (number | null)[];
@@ -74,7 +81,7 @@ export type Frame = {
   limits: [number, number | null];
   stocks: Stock[];
   sectors: Board[];
-  stats: Partial<Record<'count' | 'valid' | 'duration' | 'matched' | 'requested', number>>;
+  stats: Partial<Record<'count' | 'valid' | 'duration' | 'matched' | 'requested' | 'baselines' | 'radarMatched' | 'radarRequested', number>>;
 };
 export const lots = (n?: number | null) => n == null ? '—' : n.toLocaleString('zh-CN');
 export const multiple = (n?: number | null) => n == null ? '—' : n > 0 && n < 0.01 ? '<0.01×' : n.toFixed(2) + '×';

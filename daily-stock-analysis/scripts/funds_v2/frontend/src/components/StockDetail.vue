@@ -66,6 +66,26 @@ const stats = computed(
       </div>
     </div>
   </div>
+  <div v-if="radar" class="inline-notice" :class="{ info: missing || !s.inflowCheck?.warningAt }">
+    <strong>双流入证伪 · </strong>
+    <template v-if="missing || s.radarFlow[0] == null || s.radarFlow[1] == null">数据不足，暂不判断</template>
+    <template v-else-if="!s.inflowCheck">等待双流入</template>
+    <template v-else>
+      {{ clock(s.inflowCheck.startedAt) }} 双流入
+      <template v-if="s.inflowCheck.warningAt"> → {{ clock(s.inflowCheck.warningAt) }} 双流出预警</template>
+      <template v-if="s.inflowCheck.failedAt">
+        → <strong>{{ clock(s.inflowCheck.failedAt) }} 已证伪</strong>
+        <div>连续两次双流出，触发时主力 {{ amount(s.inflowCheck.evidence?.[0]) }}，超大单 {{ amount(s.inflowCheck.evidence?.[1]) }}</div>
+      </template>
+      <template v-else-if="!s.inflowCheck.warningAt"> · 跟踪中</template>
+    </template>
+    <details>
+      <summary style="cursor: pointer">查看试用规则 · 仅供观察</summary>
+      主力和超大单约 30 秒净增量同时为正后开始跟踪。两项同时为负时预警，连续两次同时为负则证伪。
+      按东财来源时间计次，重复时间不计，窗口可能重叠。零值或分歧解除预警。证伪后再次双流入开启新一轮。
+      缺数、来源间隔超过 30 秒或移出雷达会中断跟踪。仅保留本轮结果。
+    </details>
+  </div>
   <div class="stat-grid stat-grid-4">
     <div class="stat-card" v-for="[label, n, note] in stats">
       <small>{{ label }}</small><strong :class="tone(missing ? null : n)">{{

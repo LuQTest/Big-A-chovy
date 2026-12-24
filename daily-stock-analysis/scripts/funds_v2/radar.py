@@ -41,31 +41,66 @@ def pace_wait(previous,now,remaining):
     delay=max(0,12.02-(now-previous))
     return delay if not delay or delay<=remaining else None
 
+def check_inflow(previous, point, flow, now):
+    """Track one double-inflow episode per radar member, using EM source times."""
+    if not point or not 0 <= now-point[0] <= 30 or phase(point[0]) != phase(now) or not phase(now):
+        return None
+    at = point[0]
+    if previous and (phase(previous['at']) != phase(at) or at-previous['at'] > 30):
+        previous = None
+    if previous and at <= previous['at']:
+        return previous if at == previous['at'] else None
+    if not all(valid(n) for n in flow[:2]):
+        return None
+    inflow = min(flow[:2]) > 0
+    if not previous or previous.get('failedAt'):
+        if inflow:
+            return dict(startedAt=at, at=at)
+        return dict(previous, at=at) if previous else None
+    result = dict(startedAt=previous['startedAt'], at=at)
+    if max(flow[:2]) < 0:
+        if 'warningAt' in previous:
+            result.update(warningAt=previous['warningAt'], failedAt=at, evidence=flow[:2])
+        else:
+            result['warningAt'] = at
+    return result
+
 class Radar:
     def __init__(self,names):
         self.names=names
         self.history={}
         self.focus=deque(maxlen=5)
         self.flow={}
+        self.checks={}
     def select(self,quotes,now):
         if quotes.keys()!=self.names.keys(): raise ValueError('快照不完整')
         candidates={}
+        baselines=duplicates=resets=0
         for k,row in quotes.items():
             t,p,amt,raw,prev,vol=row[:6]
             if not all(valid(x) and x>0 for x in (t,p,amt,raw)) or now-t>15:
                 self.history.pop(k,None)
                 continue
             h=self.history.setdefault(k,deque(maxlen=16))
-            if h and (t-h[-1][0]>23 or raw<h[-1][3] or amt<h[-1][2] or phase(t)!=phase(h[-1][0])):
-                h.clear()
-            if h and raw==h[-1][3]:
-                if amt!=h[-1][2] or p!=h[-1][1] or vol!=h[-1][5]: h.clear()
-                else:continue
+            if h:
+                last=h[-1]
+                same_session=phase(t)==phase(last[0])
+                # A frozen quote must not acquire a fresh reception time after a gap.
+                if same_session and raw==last[3] and (amt,p,vol)==(last[2],last[1],last[5]):
+                    duplicates+=1
+                    continue
+                if not same_session or t-last[0]>23 or raw<=last[3] or amt<last[2]:
+                    resets+=1
+                    h.clear()
             h.append(row)
             if len(h)<2:continue
             base=min(h,key=lambda x:abs(t-x[0]-30))
-            if abs(t-base[0]-30)<=5 and amt>base[2]:
-                candidates[k]=(amt-base[2])/(t-base[0])
+            if abs(t-base[0]-30)<=5:
+                baselines+=1
+                if amt>base[2]:
+                    candidates[k]=(amt-base[2])/(t-base[0])
+        self.scan_stats=dict(baselines=baselines,duplicates=duplicates,resets=resets,
+                             candidates=len(candidates))
         ranked=sorted(candidates,key=lambda k:(-candidates[k],k))
         self.leaders=ranked[:8]
         self.near=[]
@@ -76,10 +111,25 @@ class Radar:
                 if len(self.near)==4: break
         self.focus.append(list(dict.fromkeys(self.leaders+self.near)))
         keys=list(dict.fromkeys(k for group in reversed(self.focus) for k in group))
+        self.checks={k:v for k,v in self.checks.items() if k in keys}
         self.flow={k:v for k,v in self.flow.items() if k in keys}
         return keys
+    def empty_reason(self):
+        stats=self.scan_stats
+        if not self.history:
+            return '没有有效的通达信行情'
+        if stats['baselines']:
+            return '本轮有 30 秒基准，但成交额未增加'
+        if stats['duplicates']==len(self.history):
+            return '通达信行情未更新，等待新快照'
+        if stats['resets']>len(self.history)//2:
+            return '多数行情基准已重置，请检查扫描间隔和行情时间'
+        return '等待 30 秒有效基准（通常需 3 轮扫描）'
+
     def display(self,keys,em,now):
         rows=[]
+        checks={}
+        tracked=set().union(*self.focus)
         for k in keys:
             h=self.history.get(k)
             if not h or now-h[-1][0]>25:continue
@@ -92,14 +142,21 @@ class Radar:
             if point:point=hist[-1]
             vwap=amt/(vol*100) if valid(vol) and vol>0 else None
             dp=change(h,30,1)
-            rows.append(dict(code=k,name=self.names[k],top=k in self.leaders,near=k in self.near,price=p,stamp=t,
+            flow=[change(hist,n,i) if point else None for n in (30,60) for i in (1,2)]
+            check=None
+            if k in tracked:
+                check=check_inflow(self.checks.get(k),point,flow,now)
+                if check:
+                    checks[k]=check
+            rows.append(dict(inflowCheck=check,code=k,name=self.names[k],top=k in self.leaders,near=k in self.near,price=p,stamp=t,
                 move=(p/prev-1)*100 if valid(prev) and prev>0 else None,
                 gap=(p/vwap-1)*100 if vwap else None,
                 move30=dp/(p-dp)*100 if dp is not None else None,
                 volume=volume_windows(h),amount=[change(h,n,2) for n in (30,60,180)],
                 today=point or [None]*3,
-                flow=[change(hist,n,i) if point else None for n in (30,60) for i in (1,2)],
+                flow=flow,
                 funds=[x[:] for x in hist] if point else [],series=[[x[0],x[1],x[2],x[2]/(100*x[5]) if valid(x[5]) and x[5]>0 else None] for x in h]))
+        self.checks=checks
         return rows
 
 state={'status':'正在读取沪深北代码表','rows':[]}
@@ -130,6 +187,7 @@ def run():
                 radar=None
             elif flow!=previous[confirm.ID] and radar:
                 radar.flow.clear()
+                radar.checks.clear()
                 feed.reset('focus')
                 failures=retry=0
             previous=opts
@@ -190,7 +248,7 @@ def run():
             keys=list(dict.fromkeys(feed.priorities()+discovery))[:60]
             local_ms=round((time.perf_counter()-local_start)*1000,2)
             assert len(keys)<=60 and len(set(keys))==len(keys)
-            em={}; status='等待 30 秒有效基准' if not keys else ('扫描延迟' if duration>15 else '采集中')
+            em={}; status='扫描延迟' if duration>15 else '采集中'
             sent=False
             delay=pace_wait(calls[-1] if calls else None,time.time(),14.5-(time.monotonic()-start))
             if not flow['enabled']:
@@ -226,8 +284,17 @@ def run():
             stamp=time.time()
             result=radar.display(keys,em,stamp)
             feed.focus_update(result,keys,stamp,sent)
-            result=[r for r in result if r['code'] in discovery]
+            tracked=set(discovery)
+            result=[r for r in result if r['code'] in tracked]
+            radar_keys=tracked.intersection(keys) if sent else set()
+            # Priorities can fill the EM batch even before the radar has a baseline.
+            if not result:
+                reason=radar.empty_reason() if not tracked else '雷达候选行情已过期，等待更新'
+                status=reason if status=='采集中' else reason+' · '+status
             state=dict(status=status,stamp=stamp,round=i+1,count=len(rows),valid=len(radar.history),
+                       **radar.scan_stats,tracked=len(tracked),displayed=len(result),
+                       radarRequested=len(radar_keys),
+                       radarMatched=sum(k in radar_keys and all(valid(x) for x in v) for k,v in em.items()),
                        select_ms=local_ms,duration=round(duration,2),calls=len(calls),matched=sum(all(valid(x) for x in v) for v in em.values()),
                        requested=len(keys) if sent else 0,planned=len(keys),rows=result)
             print(json.dumps({**{k:v for k,v in state.items() if k!='rows'},'tdx':log,'east':calls[-1:] if sent else []}),flush=True)

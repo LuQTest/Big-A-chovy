@@ -8,7 +8,7 @@
 
 **先看资金雷达，再看个股和板块。** 雷达用通达信行情找成交额突然放大的股票，再用东方财富的主力、超大单净额核对资金方向。两种数据分开显示，成交额放大本身不能证明资金净流入，也不能识别交易者身份。
 
-[下载 v0.8.0](https://github.com/LuQTest/Big-A-chovy/releases/tag/v0.8.0) · [更新日志](CHANGELOG.md) · [旧版筛选与 Docker](旧版使用指南.md) · [反馈问题](https://github.com/LuQTest/Big-A-chovy/issues)
+[下载 v0.8.2](https://github.com/LuQTest/Big-A-chovy/releases/tag/v0.8.2) · [更新日志](CHANGELOG.md) · [旧版筛选与 Docker](旧版使用指南.md) · [反馈问题](https://github.com/LuQTest/Big-A-chovy/issues)
 
 ![资金雷达展示 30 秒成交额异动、主力和超大单净增量，以及所选股票的价格与资金走势](docs/images/v0.8.0/radar.png)
 
