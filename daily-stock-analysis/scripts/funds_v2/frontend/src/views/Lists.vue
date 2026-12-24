@@ -29,6 +29,7 @@ const modes: Record<string, string> = {
   top: '成交额异动',
   near: '均价附近',
   both: '双流入',
+  reversal: '预警与证伪',
   all: '持续跟踪',
 };
 const order = ref(board ? 0 : radar ? -2 : 180),
@@ -43,8 +44,8 @@ const kpis = computed(() => {
   return [
     x?.count ? x.count + ' / ' + x.valid : '—',
     x?.duration ? x.duration + ' 秒' : '—',
-    x?.requested ? x.matched + ' / ' + x.requested : '—',
-    '15 秒',
+    x?.radarRequested ? x.radarMatched + ' / ' + x.radarRequested : '—',
+    x?.baselines ?? '—',
   ];
 });
 const groups = computed<Record<string, Stock[]>>(() => {
@@ -53,8 +54,15 @@ const groups = computed<Record<string, Stock[]>>(() => {
     top: all.filter((s) => s.radarTop),
     near: all.filter((s) => s.radarNear),
     both: all.filter((s) => !missing.value && (s.radarFlow[0] ?? 0) > 0 && (s.radarFlow[1] ?? 0) > 0),
+    reversal: all.filter((s) => !missing.value && s.inflowCheck?.warningAt),
     all,
   };
+});
+const emptyMessage = computed(() => {
+  if (!radar || d.note !== '采集中') return d.note || '等待可用行情或调整筛选条件';
+  if (groups.value.all.length) return '当前分组暂无匹配，可切换到「持续跟踪」';
+  if (d.frame?.stocks.some((s) => s.radarTracked)) return '雷达候选不在当前交易板范围内';
+  return '等待雷达候选，东财请求可能仅包含自选或重点跟踪';
 });
 function metric(s: Stock | Board) {
   const k = order.value;
@@ -156,7 +164,7 @@ function preset(n: string) {
             <span v-if="board && v.members"> · 同业个股 · {{ d.boardLabel }}</span>
           </p>
         </div>
-        <div v-if="radar" class="segmented">
+        <div v-if="radar" class="segmented" style="flex-wrap: wrap">
           <button
             v-for="(name, k) in modes"
             :data-radar-view="k"
@@ -195,7 +203,7 @@ function preset(n: string) {
       </div>
       <div class="kpi-strip" v-if="radar">
         <div class="kpi-box" v-for="(n, i) in kpis">
-          <small>{{ ['扫描 / 有效数', '本轮耗时', '东财双字段确认', '目标周期'][i] }}</small><strong>{{
+          <small>{{ ['扫描 / 有效数', '本轮耗时', '雷达东财确认', '30 秒基准数'][i] }}</small><strong>{{
             enabled ? n : '—'
           }}</strong>
         </div>
@@ -311,7 +319,7 @@ function preset(n: string) {
           ><ArrowLeft :size="14" />返回 {{ current.name }}</n-button
         ><StockDetail :s="drill" :missing="false" :radar="false"
       /></template>
-      <div class="empty-state" v-else-if="!current">{{ d.note || '等待可用行情或调整筛选条件' }}</div>
+      <div class="empty-state" v-else-if="!current">{{ emptyMessage }}</div>
       <SectorDetail v-else-if="'main' in current" :b="current" @drill="openMember" />
       <div class="empty-state" v-else-if="current.price == null">
         {{ current.name }} · {{ current.observation }}

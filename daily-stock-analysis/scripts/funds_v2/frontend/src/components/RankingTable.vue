@@ -55,6 +55,10 @@ function status(r: Row) {
 
   const s = r as Stock,
     [m, l] = s.radarFlow;
+  if (radar && !p.missing && s.inflowCheck?.warningAt) {
+    const failed = !!s.inflowCheck.failedAt;
+    return h('span', { class: failed ? 'tag tag-down' : 'tag tag-warn' }, failed ? '已证伪' : '反转预警');
+  }
   const text =
     s.quoteSource === 'priceOnly' ? '仅价格 · 等资金' : s.price == null
       ? s.observation
