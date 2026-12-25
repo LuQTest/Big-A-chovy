@@ -49,7 +49,11 @@ class Manager:
                 self.rev=int(obj['revision'])
                 self.until=float(obj['until'])
                 self.last=float(obj.get('last',0))
-                self.data=validate(obj['values'])
+                # Older saved profiles predate the market period field.
+                values=obj['values']
+                if isinstance(values,dict) and isinstance(values.get('marketlist'),dict):
+                    values['marketlist'].setdefault('period',60)
+                self.data=validate(values)
             except (ValueError,TypeError,KeyError,OverflowError):
                 self.warning='配置损坏，已暂停。请重新核对并保存。'
                 self.data=defaults()

@@ -5,6 +5,7 @@ import { ArrowDown, ArrowUp } from 'lucide-vue-next';
 import StockActions from './StockActions.vue';
 import { type Board, type Stock, lots, multiple, amount, pct, money, tone, clock } from '../api';
 import { usePrefs, useDesk } from '../stores/workspace';
+import { tagRules } from '../radarTags';
 type Row = Stock | Board;
 const p = defineProps<{
   page: string;
@@ -26,7 +27,7 @@ function rowProps(r: Row) {
   return {
     tabindex: 0,
     [p.page === 'sectors' ? 'data-sector-code' : 'data-row-code']: r.code,
-    class: r.code === p.current ? 'chosen' : '',
+    class: [r.code === p.current ? 'chosen' : '', 'radarSignals' in r && r.radarSignals?.length ? 'signal-row' : ''].join(' '),
     onClick: () => emit('select', r.code),
     onKeydown: (e: KeyboardEvent) => {
       if (e.target === e.currentTarget && e.key === 'Enter') emit('select', r.code);
@@ -73,6 +74,11 @@ function status(r: Row) {
                 ? '双流出'
                 : '仅观察'
           : s.observation;
+  if (s.priorityWatch && !p.missing && (radar || p.page === 'focus'))
+    return h('span', {
+      class: 'tag tag-warn priority-watch',
+      title: '开盘涨幅在 ±1% 内（不含边界），现价在均价下方 1% 内或等于均价，连续至少两次双流入。原状态：' + text,
+    }, '重点观察');
   return h(
     'span',
     { class: ['tag', text === '双流入' ? 'tag-up' : text === '双流出' ? 'tag-down' : 'tag-plain'] },
@@ -128,6 +134,8 @@ const columns = computed<DataTableColumns<Row>>(() => {
               { class: 'stock-sub' },
               r.code + ('sector' in r && prefs.industry ? ' · ' + r.sector : ''),
             ),
+            radar && 'radarSignals' in r && r.radarSignals?.length
+              ? h('div',{class:'limit-badges'},r.radarSignals.map(k=>h('span',{'data-signal':k,title:tagRules[k][1]},tagRules[k][0]))) : null,
             compact.value && !board ? status(r) : null,
           ]),
         ]),
@@ -151,6 +159,19 @@ const columns = computed<DataTableColumns<Row>>(() => {
         ]);
       },
     });
+  if (radar || p.page === 'focus') {
+    cols.push({
+      key: -7, title: header('开盘涨幅', -7), width: 88, align: 'right',
+      render: (r) => {
+        const value = (r as Stock).openPct;
+        if (value == null) return h('span', { class: 'val-miss', title: '暂无开盘价或昨收价' }, '—');
+        const label = value > 0 ? '高开' : value < 0 ? '低开' : '平开';
+        return h('div', { class: tone(value), title: '今日开盘价相对昨收价的涨跌幅' }, [
+          pct(value), h('small', { style: 'display:block;font-size:11px;line-height:15px;color:inherit' }, label),
+        ]);
+      },
+    });
+  }
   cols.push({
     key: 'pct',
     title: header(radar ? '30秒涨跌' : '涨跌幅', -1),

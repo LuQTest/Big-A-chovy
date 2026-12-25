@@ -13,10 +13,11 @@ from test_radar import t
 def covered(d):
     return sum(x['windows'].get(180) is not None for x in d['stocks'])
 
-def run(mode='switch',duration=1800,counts=(4945,495),disabled=False,cool=0):
+def run(mode='switch',duration=1800,counts=(4945,495),disabled=False,cool=0,period=60):
     with TemporaryDirectory() as temp, ExitStack() as ctx:
         c=Controller(Path(temp),lambda:None)
         f=c.feed
+        c.manager.data['marketlist']['period']=period
         c.manager.data['marketlist']['enabled']=not disabled
         c.manager.until=t+cool
         now=0.
@@ -91,7 +92,7 @@ def run(mode='switch',duration=1800,counts=(4945,495),disabled=False,cool=0):
                 best=max(best,i-left+1)
             return best
         warm=[x for x in checks if x[0]>=240]
-        return dict(counts=Counter(k for _,k in calls),total=len(calls),peaks=[peak(w) for w in (1,10,60)],
+        return dict(counts=Counter(k for _,k in calls),total=len(calls),peaks=[peak(w) for w in (1,10,60,300)],
             starts=[round(x,1) for x in starts],sector_starts=[round(x,1) for x in sectors],
             checks=len(warm),missing_focus=sum(n!=8 for _,n,_,_ in warm),missing_price=sum(n!=p for _,n,p,_ in warm),
             missing_180=sum(n!=w for _,n,p,w in warm),return_first=returns[:1],return_ready=returns[-1:] if returns and returns[-1][1]==8 else [])
@@ -99,7 +100,7 @@ def run(mode='switch',duration=1800,counts=(4945,495),disabled=False,cool=0):
 class Background(TestCase):
     def test_switch_and_return(self):
         result=run(counts=(30,5))
-        self.assertEqual(len(result['starts']),20)
+        self.assertEqual(len(result['starts']),30)
         self.assertTrue(result["sector_starts"])
         self.assertTrue(all(1200<=s<1412 for s in result["sector_starts"]))
         self.assertEqual(result['missing_focus'],0)
@@ -107,9 +108,12 @@ class Background(TestCase):
         self.assertEqual(result['return_first'][0][1:],(8,8,8))
     def test_hidden_start(self):
         r=run('hidden',360,(30,5))
-        self.assertEqual(len(r['starts']),4)
+        self.assertEqual(len(r['starts']),6)
         self.assertFalse(r['sector_starts'])
         self.assertEqual(r['missing_focus'],0)
+    def test_fallback(self):
+        r=run('hidden',360,(30,5),period=90)
+        self.assertEqual(len(r['starts']),4)
     def test_disabled_and_cooling(self):
         self.assertFalse(run('focus',200,(30,5),disabled=True)['starts'])
         self.assertGreaterEqual(run('hidden',200,(30,5),cool=100)['starts'][0],100)

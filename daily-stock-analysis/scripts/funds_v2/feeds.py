@@ -5,6 +5,7 @@ from providers import write
 from limit_price import at_limit
 from volume_metrics import volume_windows
 from providers.clock import phase,valid
+from watch_signal import next_streak,focus_pair
 
 from typing import Dict, Any
 FAST_TRACK_VWAP_BAND_PCT=0.15
@@ -51,6 +52,7 @@ class Feed:
         self.limits_by_code={}
         self.blocked=set()
         self.volume_samples={}
+        self.watch_streaks={}
         self.history={x:{} for x in ('sectors','marketlist','focus')}
         self.data={}; self.stamps={}; self.focus=[]; self.requested=[]; self.joined={}
     def capture_volume(self, history):
@@ -163,7 +165,7 @@ class Feed:
             self.history[key]={}
             self.data.pop(key,None);self.stamps.pop(key,None)
             if key=='marketlist':self.focus=[]; self.baselines={}; self.joined={}; self.limits_by_code={}; self.blocked.clear()
-            if key=='focus':self.requested=[]; self.volume_samples={}
+            if key=='focus':self.requested=[]; self.volume_samples={}; self.watch_streaks={}
     def priorities(self):
         with self.lock:
             live=self.focus if time.time()-self.stamps.get('marketlist',0)<135 else []
@@ -231,6 +233,18 @@ class Feed:
                 quotes.append(dict(code=x['code'][2:],key=x['code'][2:],at=at,main=m,large=large,volume=x.get('volume'),priceAt=x['stamp'],price=x['price'],name=x['name'],
                    sector='',change=x['move'],vwap=x['price']/(1+x['gap']/100) if x['gap']!=None else None))
         self.publish('focus',quotes,stamp)
+        current={}
+        for x in rows if sent else ():
+            code=x['code'][2:]
+            if code not in self.requested:continue
+            at=x['today'][0]
+            pair=x.get('flow',[])[:2]
+            if x.get('focusOnly'):
+                if code not in self.focus:continue
+                pair=focus_pair(self.history['focus'].get(code),at)
+            streak=next_streak(self.watch_streaks.get(code),at,pair,stamp)
+            if streak:current[code]=streak
+        self.watch_streaks=current
     def get(self,scope,*,observe_only=False):
         with self.lock:
             fast=scope in ('focus','watchlist')
