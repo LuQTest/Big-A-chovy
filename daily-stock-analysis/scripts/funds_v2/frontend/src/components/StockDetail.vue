@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { tagRules } from '../radarTags';
 import { computed } from 'vue';
 import { ChevronDown, ChevronRight } from 'lucide-vue-next';
 import { type Stock, lots, multiple, fixed, clock, tone, pct, amount, money } from '../api';
@@ -48,6 +49,10 @@ const stats = computed(
         <div class="detail-actions"><StockActions :s="s" detail /></div>
       </div>
     </div>
+    <div v-if="radar && s.radarSignals?.length" class="limit-badges detail-signals">
+      <span v-for="key in s.radarSignals" :key="key" :data-signal="key" :title="tagRules[key][1]">{{tagRules[key][0]}}</span>
+      <small>按快照估算 · 悬停查看条件</small>
+    </div>
     <div class="detail-row-meta">
       <div class="detail-price-kv">
         <span
@@ -94,7 +99,7 @@ const stats = computed(
       ><span class="sub">{{ missing ? '资金不可用' : note }}</span>
     </div>
     <div class="stat-card">
-      <small>观察提示</small><strong>{{ missing ? '待确认' : s.observation }}</strong
+      <small>观察提示</small><strong>{{ missing ? '待确认' : s.priorityWatch ? '重点观察 · 连续双流入' : s.observation }}</strong
       ><span class="sub">正式资格未接入</span>
     </div>
   </div>

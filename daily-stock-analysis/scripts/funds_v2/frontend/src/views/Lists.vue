@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, computed, nextTick } from 'vue';
+import { tagRules, keys, radarTags, type Signal } from '../radarTags';
+import { inject, type Ref, ref, computed, nextTick } from 'vue';
 import { useRoute } from 'vue-router';
 import { NButton, NInput, NPopover, NPopconfirm, NSwitch } from 'naive-ui';
 import { ArrowLeft } from 'lucide-vue-next';
@@ -39,6 +40,7 @@ const enabled = computed(
   () =>
     d.active(board ? 'sectors' : market ? 'marketlist' : 'eltdx') && (!focus || d.active('marketlist')),
 );
+const period = computed(() => d.frame?.marketPeriod ?? 60);
 const kpis = computed(() => {
   const x = d.frame?.stats;
   return [
@@ -48,9 +50,14 @@ const kpis = computed(() => {
     x?.baselines ?? '—',
   ];
 });
+const now = inject<Ref<number>>('deskClock')!;
+const signal = ref<Signal | ''>('');
 const groups = computed<Record<string, Stock[]>>(() => {
-  const all = d.active('eltdx') ? d.stocks.filter((s) => s.radarTracked) : [];
+  const all = radar && d.active('eltdx') ? d.stocks.filter((s) => s.radarTracked).map(s=>({
+    ...s, radarSignals: radarTags(s, now.value, !missing.value)
+  })) : [];
   return {
+    ...Object.fromEntries(keys.map(key=>[key,all.filter(s=>s.radarSignals.includes(key))])),
     top: all.filter((s) => s.radarTop),
     near: all.filter((s) => s.radarNear),
     both: all.filter((s) => !missing.value && (s.radarFlow[0] ?? 0) > 0 && (s.radarFlow[1] ?? 0) > 0),
@@ -69,6 +76,7 @@ function metric(s: Stock | Board) {
   if ('change' in s) return k === -1 ? s.change : k === 0 ? s.main : s.windows[k]?.net;
   if (k === -1) return radar ? s.move30 : s.changePct;
   if (k === 30 && radar) return missing.value ? null : s.radarFlow[0];
+  if (k === -7) return s.openPct;
   if (k === -4) return s.volume?.ratio;
   if (k === -5) return s.volume?.lots30;
   if (k === -6) return s.volume?.lots60;
@@ -84,7 +92,7 @@ const rows = computed(() => {
       : board
         ? d.sectors.filter((s) => (s.code + s.name).includes(v.search.trim().toUpperCase()))
         : radar
-          ? groups.value[d.mode]
+          ? groups.value[signal.value || d.mode]
           : market
             ? d.market.filter((s) => (s.code + s.name).includes(d.search.trim()))
             : focus
@@ -145,7 +153,7 @@ function preset(n: string) {
                     ? d.watchlist.length + ' / 15 只'
                     : focus
                       ? '3 分钟主力前 8'
-                      : modes[d.mode]
+                      : signal ? tagRules[signal][0] : modes[d.mode]
             }}</span>
           </div>
           <p class="panel-sub">
@@ -153,9 +161,9 @@ function preset(n: string) {
               board
                 ? '多级行业不可加总 · 90 秒目标'
                 : market
-                  ? '主力净流入变化 · 90 秒目标'
+                  ? '主力净流入变化 · ' + period + ' 秒目标'
                   : focus
-                    ? '排除涨停后取前 8 · 90 秒重选 · 15 秒跟踪'
+                    ? '排除涨停后取前 8 · ' + period + ' 秒重选 · 15 秒跟踪'
                     : wl
                       ? '独立名单 · 15 秒目标 · 自选优先'
                       : '通达信沪深北 · 15 秒目标 · 金额单位为万元'
@@ -168,9 +176,10 @@ function preset(n: string) {
           <button
             v-for="(name, k) in modes"
             :data-radar-view="k"
-            :class="{ active: k === d.mode }"
+            :class="{ active: !signal && k === d.mode }"
             @click="
               () => {
+                signal = '';
                 d.mode = k;
                 order = k === 'both' ? 30 : -2;
                 dir = -1;
@@ -186,7 +195,7 @@ function preset(n: string) {
               ><n-button size="small" id="btn-focus-rules">筛选规则</n-button></template
             >
             主板、创业板按昨收和所属板块推算涨停价，精确到分。新股等特殊情形或昨收缺失时不推断。触及涨停从重点移出，开板后下一轮重选。价格区间内，3 分钟主力净增量为正，按增量降序取前
-            8，同额按代码升序。缺基准不补位。按所选交易板筛选后排名，符合条件不足 8 只时按实际数量显示。持仓与观察池不占名额，自选独立。约 90 秒重选，15
+            8，同额按代码升序。缺基准不补位。按所选交易板筛选后排名，符合条件不足 8 只时按实际数量显示。持仓与观察池不占名额，自选独立。约 {{ period }} 秒重选，15
             秒跟踪。短窗需积累。3、5
             分钟缺快轨历史时，以慢轨历史值为起点、当前快轨值为终点，仅用于展示。</n-popover
           >
@@ -207,6 +216,15 @@ function preset(n: string) {
             enabled ? n : '—'
           }}</strong>
         </div>
+      </div>
+      <div v-if="radar" class="limit-filters" role="group" aria-label="跌停异动筛选">
+        <span title="从当前交易板的全部雷达跟踪股中单独筛选，按普通交易板估算跌停价。打开和回封仅依据价格快照。">跌停异动</span>
+        <button v-for="key in keys" :key="key" :data-signal="key" :aria-pressed="signal===key"
+          :title="tagRules[key][1]" @click="signal = signal === key ? '' : key">
+          {{tagRules[key][0]}} <b>{{groups[key].length}}</b>
+        </button>
+        <button v-if="signal" class="reset-signal" @click="signal=''">清除筛选</button>
+        <small v-else>全部跟踪股 · 按快照估算</small>
       </div>
       <div v-if="market || focus" class="toolbar">
         <div class="price-filter">
@@ -319,7 +337,7 @@ function preset(n: string) {
           ><ArrowLeft :size="14" />返回 {{ current.name }}</n-button
         ><StockDetail :s="drill" :missing="false" :radar="false"
       /></template>
-      <div class="empty-state" v-else-if="!current">{{ emptyMessage }}</div>
+      <div class="empty-state" v-else-if="!current">{{ signal && enabled && d.note === '采集中' ? '当前跟踪股中暂无「'+tagRules[signal][0]+'」' : emptyMessage }}</div>
       <SectorDetail v-else-if="'main' in current" :b="current" @drill="openMember" />
       <div class="empty-state" v-else-if="current.price == null">
         {{ current.name }} · {{ current.observation }}

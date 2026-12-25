@@ -8,9 +8,11 @@ class Lists:
         self.industry=industry
         self.ROLE=self.ID='sectors' if industry else 'marketlist'
         self.TITLE='行业板块资金' if industry else '全市场资金'
-        self.NOTE=('东财行业 · 打开板块页时采集' if industry else '主板和创业板 · 盘中后台约 90 秒一轮，重点跟踪与同业共享')
+        self.NOTE=('东财行业 · 打开板块页时采集' if industry else '主板和创业板 · 盘中后台采集，重点跟踪与同业共享')
         self.FIELDS={**common,'enabled':dict(label='允许按需采集' if self.industry else '启用后台采集',default=True),
                      'path':dict(common['path'],default=cfg['endpoints']['clist']['path'])}
+        if not industry:
+            self.FIELDS['period']=dict(label='全市场目标周期（秒）',default=60,choices=[60,90])
     def page(self,n,opt):
         q=dict(pn=n,pz=100,po=1,np=1,fltt=2,invt=2,fid='f12',ut=opt['ut'],
                fs='m:90+t:2' if self.industry else 'm:1+t:2,m:0+t:6,m:0+t:80',

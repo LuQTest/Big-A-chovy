@@ -8,7 +8,7 @@ from providers.clock import BJ,phase
 
 class Session(unittest.TestCase):
     def test_full_day(self):
-        now=datetime(2026,12,21,9,29,59,tzinfo=BJ)
+        now=datetime(2026,12,28,9,29,59,tzinfo=BJ)
         clock=[now.timestamp()]
         ctl=SimpleNamespace(stop=Event(),feed=Mock(),slow=lambda:None)
         seen=[]
@@ -28,7 +28,7 @@ class Session(unittest.TestCase):
         self.assertEqual(ctl.feed.reset.call_count,6)
     def test_conflict_stops(self):
         ctl=SimpleNamespace(stop=Event())
-        with patch.object(r,'control',ctl,create=True),patch.object(r,'state',{}),patch.object(r,'guard',side_effect=RuntimeError('冲突')),patch.object(r,'run') as run,patch.object(r,'time',SimpleNamespace(time=lambda:datetime(2026,12,21,10,tzinfo=BJ).timestamp())):
+        with patch.object(r,'control',ctl,create=True),patch.object(r,'state',{}),patch.object(r,'guard',side_effect=RuntimeError('冲突')),patch.object(r,'run') as run,patch.object(r,'time',SimpleNamespace(time=lambda:datetime(2026,12,28,10,tzinfo=BJ).timestamp())):
             r.collect()
             run.assert_not_called()
             self.assertTrue(ctl.stop.is_set())
@@ -39,3 +39,19 @@ class Session(unittest.TestCase):
         self.assertEqual(r.recovery_plan(1,True,6,12),(9,False))
         self.assertEqual(r.recovery_plan(2,True,18,12),(5,True))
         self.assertEqual([r.recovery_plan(i,False,0,0)[0] for i in range(1,6)],[2,5,10,20,30])
+
+    def test_start_during_lunch(self):
+        now=datetime(2026,12,28,12,15,tzinfo=BJ)
+        clock=[now.timestamp()]
+        seen=[]
+        ctl=SimpleNamespace(stop=Event(),feed=Mock(),slow=lambda:None)
+        def run():
+            seen.append(datetime.fromtimestamp(clock[0],BJ))
+            clock[0]=now.replace(hour=14,minute=57).timestamp()
+            raise r.SessionEnded()
+        def sleep(n):
+            self.assertTrue(ctl.stop.is_set())
+            clock[0]+=n
+        with patch.object(r,'control',ctl,create=True),patch.object(r,'guard'),patch.object(r,'run',run),patch.object(r,'state',{}),patch.object(r,'time',SimpleNamespace(time=lambda:clock[0],sleep=sleep)):
+            r.collect()
+        self.assertEqual(seen,[now.replace(hour=13,minute=0)])
