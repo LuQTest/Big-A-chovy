@@ -9,13 +9,14 @@ export type Point = {
   net: number | null;
   largeNet: number | null;
 };
-export type Flow = { net: number; span_seconds: number; baseline_source?: string };
+export type Flow = { net: number; span_seconds: number; baseline_source?: string; asOf?: number };
 interface Asset {
   code: string;
   name: string;
   windows: Record<number, Flow | null>;
 }
 export interface Stock extends Asset {
+  selection3m?: Flow & { asOf: number };
   market: string;
   sector: string;
   price: number | null;
@@ -30,6 +31,13 @@ export interface Stock extends Asset {
   priceAt?: number | null;
   sourceAt: number | null;
   observation: string;
+  inflowCheck?: {
+    startedAt: number;
+    at: number;
+    warningAt?: number;
+    failedAt?: number;
+    evidence?: [number, number];
+  } | null;
   mainYuan: number | null;
   largeYuan: number | null;
   radarFlow: (number | null)[];
@@ -37,6 +45,15 @@ export interface Stock extends Asset {
   radarTop?: boolean;
   radarNear?: boolean;
   radarTracked?: boolean;
+  volume?: {
+    receivedAt?: number;
+    lots30: number | null;
+    lots60: number | null;
+    span30: number | null;
+    span60: number | null;
+    baseSpan: number | null;
+    ratio: number | null;
+  } | null;
   move30: number | null;
   history: Point[];
   dailyK: { date: string; open: number; close: number; low: number; high: number; vol: number }[];
@@ -49,7 +66,9 @@ export interface Board extends Asset {
   points: [number, number | null][];
 }
 
+export type FocusBoard = 'main' | 'chinext' | 'both';
 export type Frame = {
+  focusBoard?: FocusBoard | null;
   kind: 'live';
   scope: string;
   revision: string;
@@ -62,8 +81,10 @@ export type Frame = {
   limits: [number, number | null];
   stocks: Stock[];
   sectors: Board[];
-  stats: Partial<Record<'count' | 'valid' | 'duration' | 'matched' | 'requested', number>>;
+  stats: Partial<Record<'count' | 'valid' | 'duration' | 'matched' | 'requested' | 'baselines' | 'radarMatched' | 'radarRequested', number>>;
 };
+export const lots = (n?: number | null) => n == null ? '—' : n.toLocaleString('zh-CN');
+export const multiple = (n?: number | null) => n == null ? '—' : n > 0 && n < 0.01 ? '<0.01×' : n.toFixed(2) + '×';
 export const fixed = (v: number | null) => (v == null ? '—' : v.toFixed(2));
 export async function post(path: string, body: unknown) {
   const r = await fetch(path, {

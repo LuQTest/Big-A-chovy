@@ -1,6 +1,7 @@
+import { inBoard } from './boards';
 import { defineStore } from 'pinia';
 import { computed, ref, reactive, watch, shallowRef } from 'vue';
-import { type Frame, post } from '../api';
+import { type Frame, type FocusBoard, post } from '../api';
 
 export const defaults = {
   accent: '#2255c5',
@@ -8,6 +9,8 @@ export const defaults = {
   down: '#0e7a5a',
   density: 'normal',
   home: 'radar',
+  mainBoard: true,
+  chinext: true,
   industry: true,
   gap: true,
   kline: true,
@@ -20,6 +23,7 @@ export const usePrefs = defineStore('prefs', () => {
   try {
     Object.assign(prefs, JSON.parse(localStorage.getItem(key) || '{}'));
   } catch {}
+  if (!prefs.mainBoard && !prefs.chinext) prefs.mainBoard = prefs.chinext = true;
   watch(
     prefs,
     (p) => {
@@ -38,7 +42,44 @@ export const useDesk = defineStore('desk', () => {
   const frame = shallowRef<Frame>(),
     note = ref('正在连接本机服务'),
     watchlist = ref<string[]>([]);
-  const stocks = computed(() => frame.value?.stocks ?? []),
+  const { prefs } = usePrefs();
+  const boardChoice = computed<FocusBoard>(() =>
+    prefs.mainBoard ? (prefs.chinext ? 'both' : 'main') : 'chinext',
+  );
+  let supported = false;
+  let pending: FocusBoard | undefined;
+  let syncing = false;
+  watch(boardChoice, (choice) => {
+    if (!syncing) pending = choice;
+  }, { flush: 'sync' });
+  function acceptBoard(remote: Frame['focusBoard'], sent?: FocusBoard) {
+    supported = remote !== undefined;
+    if (!supported) return;
+    if (sent && sent === remote && pending === sent) pending = undefined;
+    if (pending) return;
+    if (!remote) {
+      if (boardChoice.value !== 'both') pending = boardChoice.value;
+      return;
+    }
+    syncing = true;
+    prefs.mainBoard = remote !== 'chinext';
+    prefs.chinext = remote !== 'main';
+    syncing = false;
+  }
+  const boardSynced = computed(() => {
+    const remote = frame.value?.focusBoard;
+    return remote !== undefined && (remote ?? 'both') === boardChoice.value;
+  });
+  const boardLabel = computed(() =>
+    prefs.mainBoard ? (prefs.chinext ? '主板及创业板' : '仅主板') : '仅创业板',
+  );
+  // Display only. Keep the original snapshot, watchlist and collector priorities intact.
+  const stocks = computed(() => {
+    const f = frame.value;
+    if (!f) return [];
+    return f.scope === 'watchlist' ? f.stocks : f.stocks.filter((s) => inBoard(s.code, prefs));
+  }),
+    visibleFocus = computed(() => frame.value?.focus.filter((code) => inBoard(code, prefs)) ?? []),
     sectors = computed(() => frame.value?.sectors ?? []);
   const active = (k: string) => frame.value?.enabled[k] ?? true;
   const price = reactive({ min: '0', max: '100' });
@@ -114,8 +155,12 @@ export const useDesk = defineStore('desk', () => {
     const timeout = window.setTimeout(() => ctl.abort(), 8000);
     try {
       const headers: Record<string, string> = {};
-      if (frame.value) headers['If-None-Match'] = '"' + frame.value.revision + '"';
-      const res = await fetch('/api/workspace?scope=' + scope, {
+      const sent = supported ? pending : undefined;
+      if (sent) headers['Content-Type'] = 'application/json';
+      else if (frame.value) headers['If-None-Match'] = '"' + frame.value.revision + '"';
+      const res = await fetch(sent ? '/api/workspace' : '/api/workspace?scope=' + scope, {
+        method: sent ? 'POST' : 'GET',
+        body: sent ? JSON.stringify({ scope, focusBoard: sent }) : undefined,
         cache: 'no-store',
         headers,
         signal: ctl.signal,
@@ -136,6 +181,7 @@ export const useDesk = defineStore('desk', () => {
       if (!busy.value) watchlist.value = f.watchlist;
       if (!rangeDirty && !rangeWriting) applyRange(f.limits);
       note.value = f.note;
+      acceptBoard(f.focusBoard, sent);
       frame.value = f;
     } catch {
       if (seq === version) {
@@ -219,6 +265,9 @@ export const useDesk = defineStore('desk', () => {
     selected: reactive<Record<string, string>>({}),
     sector,
     stocks,
+    boardSynced,
+    boardLabel,
+    visibleFocus,
     sectors,
     market,
     focus,

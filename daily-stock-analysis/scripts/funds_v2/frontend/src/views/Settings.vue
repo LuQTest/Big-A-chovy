@@ -49,6 +49,18 @@ function reset() {
         </div>
       </div>
       <div class="full-card">
+        <h3>交易板范围</h3>
+        <div class="board-options" role="group" aria-label="交易板范围">
+          <label><input type="checkbox" v-model="p.mainBoard" :disabled="!p.chinext" />沪深主板</label>
+          <label><input type="checkbox" v-model="p.chinext" :disabled="!p.mainBoard" />创业板</label>
+        </div>
+        <p>至少保留一个交易板。重点跟踪先筛交易板，再按 3 分钟主力净增量取前 8 只。</p>
+        <p>范围由本机服务共享，也用于过滤资金雷达、全市场资金和同业个股。自选与行业总额不变。</p>
+        <p v-if="!d.boardSynced" role="status">
+          {{ d.frame && d.frame.focusBoard === undefined
+            ? '当前服务尚未加载交易板重选功能，暂时只过滤显示。'
+            : '等待下一轮同步交易板范围…' }}
+        </p>
         <h3>展示偏好</h3>
         <div class="source-form-row">
           默认首页<n-select
