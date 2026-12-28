@@ -4,6 +4,17 @@ from feeds import Feed
 import time,threading,urllib.error,email.utils
 from collections import deque
 
+LIMITS=((1,2),(10,18),(60,60),(300,290))
+def budget_delay(history, now):
+    wait=max(0, history[-1]+.56-now) if history else 0
+    for seconds,cap in LIMITS:
+        if len(history)>=cap:
+            wait=max(wait,history[-cap]+seconds-now)
+    return wait
+
+def interval(key, period=60):
+    return period if key=='marketlist' else 90
+
 class Controller:
     def __init__(self,root,guard,*,watch_path=None):
         self.manager=Manager(root)
@@ -13,6 +24,7 @@ class Controller:
         self.requests=deque(maxlen=400)
         self.stop=threading.Event()
         self.stats={}
+        self.budget_wait=0.
     def view(self):
         obj=self.manager.view()
         now=time.time()
@@ -24,16 +36,22 @@ class Controller:
         with self.net:
             mgr=self.manager
             if time.time()<mgr.until or self.stop.is_set():raise RuntimeError('暂停发送')
-            if self.requests:
-                time.sleep(max(0,.56-(time.time()-self.requests[-1])))
-            self.guard()
-            if self.stop.is_set():raise RuntimeError('已停止')
-            self.requests.append(time.time())
+            self.budget_wait=0.
+            while True:
+                self.guard()
+                now=time.time()
+                if self.stop.is_set() or now<mgr.until:raise RuntimeError('暂停发送')
+                delay=budget_delay(self.requests,now)
+                if delay<=0:break
+                gap=max(0,self.requests[-1]+.56-now) if self.requests else 0
+                self.budget_wait+=max(0,min(.5,delay)-gap)
+                time.sleep(min(.5,delay+.001))
+            self.requests.append(now)
             try:return task()
             except urllib.error.HTTPError as e:
                 if e.code in (429,403):
                     delay=300
-                    raw=e.headers.get('Retry-After','')
+                    raw=(e.headers or {}).get('Retry-After','')
                     try:delay=max(delay,int(raw) if raw.isdigit() else email.utils.parsedate_to_datetime(raw).timestamp()-time.time())
                     except (ValueError,TypeError,OverflowError):pass
                     mgr.cooldown(delay)
@@ -52,7 +70,7 @@ class Controller:
                     continue
                 if time.time()<max(v['until'],due[k]):continue
                 start=time.time()
-                due[k]=start+90
+                due[k]=start+interval(k,opt.get('period',60))
                 def page(n):
                     if self.manager.view()['values'][p.ID]!=opt:raise RuntimeError('配置变更')
                     if time.time()-start>78:raise RuntimeError('整轮超时')

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted } from 'vue';
+import { provide, ref, computed, watch, onUnmounted } from 'vue';
 import { NConfigProvider, zhCN } from 'naive-ui';
 import {
   TrendingUp,
@@ -30,6 +30,7 @@ const nav = [
 ] as const;
 const route = useRoute(),
   now = ref(Date.now() / 1000);
+provide('deskClock', now);
 const timer = setInterval(() => (now.value = Date.now() / 1000), 1000);
 onUnmounted(() => clearInterval(timer));
 watch(

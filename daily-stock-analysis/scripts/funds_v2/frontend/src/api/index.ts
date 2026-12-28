@@ -21,6 +21,8 @@ export interface Stock extends Asset {
   sector: string;
   price: number | null;
   changePct: number | null;
+  openPct?: number | null;
+  priorityWatch?: boolean;
   gapPct: number | null;
   vwap: number | null;
   dayHigh: number | null;
@@ -45,6 +47,7 @@ export interface Stock extends Asset {
   radarTop?: boolean;
   radarNear?: boolean;
   radarTracked?: boolean;
+  radarSignals?: import('../radarTags').Signal[];
   volume?: {
     receivedAt?: number;
     lots30: number | null;
@@ -68,6 +71,7 @@ export interface Board extends Asset {
 
 export type FocusBoard = 'main' | 'chinext' | 'both';
 export type Frame = {
+  marketPeriod?: number;
   focusBoard?: FocusBoard | null;
   kind: 'live';
   scope: string;

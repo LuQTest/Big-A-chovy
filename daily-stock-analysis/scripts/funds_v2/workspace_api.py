@@ -4,8 +4,17 @@ import time
 from datetime import datetime
 from providers.clock import phase,valid,BJ
 from fund_flow_windows import calculate_windows
+from watch_signal import qualifies
 
 SCOPES={'market','sector','members','radar','watchlist','focus','status'}
+
+def opening_pct(history, now):
+    if not history or len(history[-1])<8:return None
+    sample=history[-1]
+    if not phase(now) or phase(sample[0])!=phase(now) or not 0<=now-sample[0]<=30:return None
+    prev,opening=sample[4],sample[7]
+    if not all(valid(x) and x>0 for x in (prev,opening)):return None
+    return round((opening-prev)*100/prev,8)
 
 def stock(r):
     p,v=r.get('price'),r.get('vwap')
@@ -87,6 +96,12 @@ def snapshot(control,state,scope,etag=None,*,observe_only=False):
             if not note and scope=='focus' and not focus:
                 note='没有符合条件的股票' if info['focus_ready'] else '后台积累 3 分钟资金基准 · 可切换页面'
         volumes=feed.focus_volume(now) if scope=='focus' and active and enabled['eltdx'] else {}
+        openings={}
+        if active and enabled['eltdx'] and (radar or scope=='focus'):
+            visible=[x['code'][2:] for x in state.get('rows',[])] if radar else focus
+            openings={c:opening_pct(feed.volume_samples.get(c),now) for c in visible}
+        streaks={c:v for c,v in feed.watch_streaks.items() if c in openings and enabled['eastmoney']
+                 and now>=meta['until'] and 0<=now-v[0]<=30 and v[1]>=2}
         pending={}
         selection={}
         if scope=='focus' and focus and feed.joined and enabled['marketlist'] and enabled['eltdx'] and enabled['eastmoney']:
@@ -120,7 +135,8 @@ def snapshot(control,state,scope,etag=None,*,observe_only=False):
             h=meta['health'].get(k)
             if h and not h['ok'] and h['at']>=stamps.get(k,0):
                 note='本轮采集未完成 · '+h['message']
-    rev=(scope,focus_board,selection,volumes,[(r['code'],r['windows'].get(180)) for r in rows] if scope=='focus' else None,tuple(pending),active,len(rows),len(sectors),note,enabled,limits,codes,focus,stamps.get('sectors') if board else None,
+    market_period=meta['values']['marketlist'].get('period',60)
+    rev=(scope,market_period,openings,streaks,focus_board,selection,volumes,[(r['code'],r['windows'].get(180)) for r in rows] if scope=='focus' else None,tuple(pending),active,len(rows),len(sectors),note,enabled,limits,codes,focus,stamps.get('sectors') if board else None,
          stamps.get('marketlist') if scope in ('market','members') or fast else None,
          (stamps.get('focus'),requested,[(r['code'],r['at']) for r in rows],prices) if fast else None,
          (state.get('round'),state.get('stamp'),[(r['code'],bool(r['today'][0] and now-r['today'][0]<=30)) for r in rows]) if radar else None)
@@ -153,6 +169,14 @@ def snapshot(control,state,scope,etag=None,*,observe_only=False):
             if item['code'] in volumes:
                 item['volume']=volumes[item['code']]
     else:stocks=[stock(r) for r in rows if valid(r.get('price')) and r['price']>0]
-    return dict(scope=scope,kind='live',focusBoard=focus_board,revision=token,enabled=enabled,active=active,note=note,
+    if radar or scope=='focus':
+        for item in stocks:
+            code=item['code']
+            item['openPct']=openings.get(code)
+            streak=streaks.get(code)
+            item['priorityWatch']=bool(streak and not item.get('quoteSource')
+                and item.get('sourceAt')==streak[0]
+                and qualifies(streak,item['openPct'],item.get('gapPct'),now))
+    return dict(scope=scope,kind='live',marketPeriod=market_period,focusBoard=focus_board,revision=token,enabled=enabled,active=active,note=note,
         stocks=stocks,sectors=sectors,watchlist=codes,focus=focus,requested=requested if fast else [],
         limits=limits,stats={k:state.get(k) for k in ('count','valid','duration','matched','requested','baselines','radarMatched','radarRequested')} if radar and active else {})

@@ -1506,3 +1506,30 @@ dialog.drawer {
 }
 .board-options label { gap: 7px; cursor: pointer; }
 .board-options input { width: 16px; height: 16px; margin: 0; accent-color: var(--accent); }
+
+.ranking .tag.priority-watch {
+  font-weight: 650;
+  white-space: nowrap;
+  border: 1px solid #eac679;
+  background: #fff5db;
+  color: #92500a;
+  padding: 2px 6px;
+}
+
+/* Local PM radar only */
+.limit-filters, .limit-badges {display:flex;flex-wrap:wrap;align-items:center;gap:5px}
+.limit-filters {padding:2px 14px 10px;flex-shrink:0;color:var(--ink-secondary);font-size:12px}
+.limit-filters>span {font-weight:600;margin-right:3px}
+.limit-filters small,.detail-signals small {color:var(--ink-muted);font-size:11px;margin-left:4px}
+[data-signal=burst]{--tag-ink:#865907;--tag-bg:#fff5ce}
+[data-signal=open]{--tag-ink:#b04b06;--tag-bg:#ffead9}
+[data-signal=turn]{--tag-ink:#b52340;--tag-bg:#ffe5eb}
+[data-signal=back]{--tag-ink:#087254;--tag-bg:#dff6ed}
+.limit-filters button {font:inherit;cursor:pointer;border-radius:6px;padding:4px 8px;color:var(--tag-ink,var(--accent));background:var(--tag-bg,white);border:1px solid transparent;white-space:nowrap}
+.limit-filters button:hover {border-color:currentColor}
+.limit-filters button[aria-pressed=true]{color:white;background:var(--tag-ink);box-shadow:0 1px 3px #16305624}
+.limit-filters b{margin-left:3px;font-variant-numeric:tabular-nums}
+.limit-badges {gap:3px;margin-top:3px}
+.limit-badges span {border-radius:4px;padding:1px 4px;line-height:1.35;white-space:nowrap;color:var(--tag-ink);background:var(--tag-bg);font-weight:600;font-size:11px}
+.detail-signals span{font-size:12px;padding:3px 8px}
+.ranking .signal-row:not(.chosen) td:first-child {box-shadow:inset 3px 0 #dfa634;background:#fffaf0!important}

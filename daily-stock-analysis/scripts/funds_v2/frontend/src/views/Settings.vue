@@ -78,7 +78,7 @@ function reset() {
           }}<n-switch v-model:value="p[k]" style="justify-self: start"
         /></label>
         <p>价格区间由本机服务共享，在全市场或重点跟踪页修改。</p>
-        <p>快轨目标 15 秒 · 慢轨目标 90 秒 · 实际时间以行情返回为准</p>
+        <p>快轨目标 15 秒 · 全市场 60 或 90 秒（数据源管理） · 板块按需 90 秒 · 实际时间以行情返回为准</p>
       </div>
     </div>
   </div>

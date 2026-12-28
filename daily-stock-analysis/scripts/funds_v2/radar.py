@@ -283,6 +283,8 @@ def run():
             elif keys: status='本轮东财请求间隔不足，跳过'
             stamp=time.time()
             result=radar.display(keys,em,stamp)
+            for row in result:
+                row['focusOnly']=row['code'] not in discovery
             feed.focus_update(result,keys,stamp,sent)
             tracked=set(discovery)
             result=[r for r in result if r['code'] in tracked]
