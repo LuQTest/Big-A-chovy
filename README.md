@@ -26,6 +26,25 @@
 
 点击股票行查看价格、均价和分段资金。新加入的股票要先积累基准。**横线表示缺少可用数据，0 表示有数据但净变化为零。** 扫描延迟时页面保留最近有效价格和时间，过期资金退出异动判断。
 
+## Token 赞助
+
+如果 Big-A-chovy 帮你省下了时间，欢迎赞助一点 AI Token 续命 ☕（开源免费、纯属自愿，感谢支持！）
+
+<table>
+  <tr>
+    <td align="center">
+      <img src="docs/images/sponsor/wechat-pay.png" alt="微信赞助" width="240" />
+      <br />
+      微信赞助
+    </td>
+    <td align="center">
+      <img src="docs/images/sponsor/alipay.jpg" alt="支付宝赞助" width="240" />
+      <br />
+      支付宝赞助
+    </td>
+  </tr>
+</table>
+
 ## 资金看板更新
 
 新版资金工作台把全市场资金采集的目标周期从 90 秒缩短到 **60 秒**。重点跟踪仍按**近 3 分钟主力净增量**排名。刷新周期决定多久重算一次，排名窗口决定比较哪段时间。
